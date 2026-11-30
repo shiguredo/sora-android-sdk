@@ -1,7 +1,7 @@
 # sora-android-sdk-samples のボイスチャットにバックグラウンド通話サンプルを追加する
 
 - Created: 2026-11-26
-- Completed: {YYYY-MM-DD}
+- Completed: 2026-11-30
 - Branch: feature/add-background-call-sample
 - Polished: 2026-11-26
 
@@ -69,3 +69,13 @@ Sora Android SDK は `SoraMediaChannel` と音声トラックを提供するが�
 - `0034`: Android 17 の Background Audio Hardening を扱う。本 issue の FGS 実装は、可視状態から開始する FGS として 0034 の要件と整合させる。
 - `0099`: ボイスチャットの音声ミュートボタンを扱う。本 issue はミュート操作を変更しない。
 - `0086`: ボイスチャットのステレオ音声送信オプションを扱う。本 issue はバックグラウンド継続のみを扱う。
+
+## 解決方法
+
+- `sora-android-sdk-samples` にバックグラウンド通話サンプルを追加した (`sora-android-sdk-samples` の PR #126)。
+- `VoiceChatRoomSetupActivity` に「バックグラウンド通話」のドロップダウン (無効 / 有効) を追加し、`VoiceChatRoomActivity` へ `BACKGROUND_CALL` extra で渡すようにした。Android 13 以降では `POST_NOTIFICATIONS` を要求し、拒否された場合は通話を継続しつつ Toast で通知する。
+- `BackgroundCallService` を追加し、`microphone` タイプの FGS、常駐通知、通知チャネル、`PARTIAL_WAKE_LOCK` を管理するようにした。FGS の開始に失敗した場合は broadcast で Activity に通知し、通話を終了する。
+- `VoiceChatRoomActivity` で、バックグラウンド通話が有効な場合は `onPause()` で `close()` と AudioManager のモード復元を行わず、可視状態の `onStart()` から FGS を開始するようにした。通話終了、エラー、Activity の破棄時には FGS と WakeLock を解放し、AudioManager のモードを復元する。
+- `AndroidManifest.xml` に `FOREGROUND_SERVICE`、`FOREGROUND_SERVICE_MICROPHONE`、`POST_NOTIFICATIONS`、`WAKE_LOCK` と、`android:foregroundServiceType="microphone"` の Service を追加した。
+- `sora-android-sdk-samples/CHANGES.md` に追加を記載した。
+- 実機で動作確認済み。ホーム移動と画面ロック中も音声の送受信が継続すること、FGS と常駐通知が動作すること、通話終了時に FGS、WakeLock、通知が解放されることを確認した。
