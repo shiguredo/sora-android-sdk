@@ -1,7 +1,7 @@
 # sora-android-sdk-samples のボイスチャットにステレオ音声送信オプションを追加する
 
 - Created: 2026-09-04
-- Completed: {YYYY-MM-DD}
+- Completed: 2026-12-04
 - Branch: feature/add-stereo-audio-send-option-to-voice-chat
 - Polished: 2026-11-30
 
@@ -52,3 +52,11 @@ SDK 本体の `SoraAudioOption.useStereoInput` は利用できるため、ボイ
 - `sora-android-sdk-samples/samples/src/main/kotlin/jp/shiguredo/sora/sample/ui/VoiceChatRoomActivity.kt`
 - `sora-android-sdk-samples/samples/src/main/kotlin/jp/shiguredo/sora/sample/facade/SoraAudioChannel.kt`
 - `sora-android-sdk-samples/CHANGES.md`
+
+## 解決方法
+
+- `sora-android-sdk-samples` の PR #127 で対応し、`feature/2026.4` へマージした。
+- `VoiceChatRoomSetupActivity` に「音声送信」の `モノラル` / `ステレオ` の選択項目を追加し、初期値をモノラルとした。選択値は `VoiceChatRoomActivity.EXTRA_AUDIO_STEREO` で `VoiceChatRoomActivity` へ渡す。
+- `VoiceChatRoomActivity` は受け取った値を `SoraAudioChannel` の `audioStereo` へ渡す。`SoraAudioChannel.connect` はステレオの場合のみ `SoraAudioOption` を生成し、`useStereoInput = true`、`audioProcessingAutoGainControl = false`、`audioSource = MediaRecorder.AudioSource.CAMCORDER` を設定する。モノラルおよび extra 未指定の場合は `audioOption` を設定せず、SDK 既定値のまま既存挙動を維持する。
+- `sora-android-sdk-samples/CHANGES.md` の `## 2026.4` に `[ADD]` を追記した。
+- サンプル集の CI (`build`) は成功している。
