@@ -157,7 +157,7 @@ SoraMediaChannel(
 | `suspend fun setAudioHardMute(muted: Boolean): Boolean` | 音声ハードミュート (録音停止) |
 | `fun isAudioRecordingPaused(): Boolean` | 録音停止中かどうか |
 | `fun setVideoSoftMute(muted: Boolean): Boolean` | 映像ソフトミュート (黒塗り送出) |
-| `fun setVideoHardMute(muted: Boolean): Boolean` | 映像ハードミュート (キャプチャ停止 + ソフトミュート併用)。`SoraCameraConfig` 指定 (SDK 内部生成のカメラ) が必要 |
+| `fun setVideoHardMute(muted: Boolean): Boolean` | 映像ハードミュート (キャプチャ停止 + ソフトミュート併用)。`SoraCameraConfig` を指定して `enableVideoUpstream` を呼ぶ必要がある |
 | `fun switchCamera(handler: CameraVideoCapturer.CameraSwitchHandler?)` | フロント / リアカメラ切り替え |
 | `fun changeCaptureFormat(width: Int, height: Int, frameRate: Int)` | キャプチャフォーマット変更 |
 | `suspend fun rpc(method: String, paramsJson: String?, isNotificationRequest: Boolean = false, timeoutMillis: Long = 5000L): SoraRpcResult?` | JSON-RPC 2.0 呼び出し (`SoraRpcException` を投げる) |
@@ -230,6 +230,30 @@ SoraMediaChannel(
 | `audioStreamingLanguageCode` | Sora の音声ストリーミング機能の言語コード |
 
 `SoraMediaOption.SoraCameraConfig(captureType, width, height, frameRate, frontFacingFirst, initialVideoHardMute)` のデフォルトは 640x480 / 30fps / フロント優先 / ハードミュートなし。
+
+`SoraCameraConfig.videoFit` で送信するカメラ映像の出力サイズと contain / cover を指定できる。
+出力サイズは `frame.rotation` 適用後の表示向きで指定し、幅と高さの両方が 2 以上の偶数の場合だけ有効である。
+未指定または無効な場合は取得サイズをそのまま送信する。`mode` の既定値は `SoraVideoFit.FitMode.COVER` である。
+`videoFit` は接続開始時に解決されるため、接続中に変更しても反映されない。変更する場合は再接続が必要である。
+端末の向きが変わると入力の表示サイズが変わるため、同じ出力サイズでも contain / cover の結果が変わり得る。
+`VideoCapturer.isScreencast` が true の画面共有では変換されない。
+指定したサイズは変換直後のフレームサイズであり、最終的なエンコード解像度は `VideoSource` の適応や HW エンコーダーの解像度調整で変わり得る。
+`videoFit` はクラス本体のプロパティであり、`SoraCameraConfig.copy()` / `equals()` / `hashCode()` / `toString()` では引き継がれない。
+
+```kotlin
+val cameraConfig = SoraMediaOption.SoraCameraConfig(width = 640, height = 480)
+cameraConfig.videoFit =
+    SoraMediaOption.SoraVideoFit(
+        width = 720,
+        height = 1280,
+        mode = SoraMediaOption.SoraVideoFit.FitMode.CONTAIN,
+    )
+// SDK 内部生成カメラの場合
+mediaOption.enableVideoUpstream(eglContext, cameraConfig)
+// 利用者提供の VideoCapturer の場合
+// mediaOption.enableVideoUpstream(capturer, eglContext, cameraConfig)
+// cameraConfig を渡さない場合、videoFit は適用されない
+```
 
 ### SoraAudioOption
 
@@ -465,7 +489,7 @@ TEST_CHANNEL_ID_SUFFIX=... \
 
 - **カスタム ADM 指定時は音声オプションが無視される**: `audioDeviceModule` が非 null の場合、`audioSource` / `useStereoInput` / `useStereoOutput` / `audioAttributes` / `useHardware*` は SDK 内部の ADM 生成に使われない
 - **ステレオ受信には `useStereoOutput` と `audioAttributes` の両方が必要**: `audioAttributes` を指定しないと既定の `USAGE_VOICE_COMMUNICATION` + `CONTENT_TYPE_SPEECH` によりモノラルへダウンミックスされる場合がある。Bluetooth SCO や通話ルーティングとの相互作用は利用側で確認する
-- **映像ハードミュートは SDK 内部生成カメラのみ**: `setVideoHardMute` は `enableVideoUpstream(eglContext, cameraConfig)` で `SoraCameraConfig` を指定した場合のみ利用可能
+- **映像ハードミュートは `SoraCameraConfig` の指定が必要**: `setVideoHardMute` は `enableVideoUpstream` に `SoraCameraConfig` を渡した場合に利用可能である。SDK 内部生成カメラに限らず、利用者提供の `VideoCapturer` でも `cameraConfig` を渡せば stop / start の対象になる
 - **`signalingMetadata` 未指定時は metadata を送信しない**: 従来 (空文字送信) と挙動が異なるため、空文字を明示指定するか確認が必要 (`[CHANGE]`)
 - **エミュレーターでは動作保証しない**: カメラ・音声デバイスの制約による
 - **Sora 側設定が必要な機能**: messaging_only 接続、RPC、DataChannel シグナリング、H.265 などは Sora サーバ側の設定に依存する

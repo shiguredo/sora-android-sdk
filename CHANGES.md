@@ -17,6 +17,12 @@
   - プロキシ未使用時、ループバックを経由する ICE サーバーへの試行に由来するエラーは、通常の構成では接続に寄与しないため出力しない（ローカルの ICE サーバーを指定する構成は対象外）
   - プロキシ設定時は TURN/TCP のローカルソケットが localhost に束縛されることがあるため、ループバックのエラーも出力する
   - @t-miya
+- [ADD] 送信するカメラ映像の出力サイズと contain / cover を指定できるようにする
+  - 出力サイズと contain / cover を指定する `SoraVideoFit` を追加する
+  - `SoraVideoFit` は `SoraCameraConfig.videoFit` で設定する
+  - `contain` は映像全体を収めて余白を黒で埋め、`cover` は出力サイズいっぱいに拡大してはみ出した部分を切り取る
+  - 画面共有 (`VideoCapturer.isScreencast`) は変換対象外とする
+  - @t-miya
 - [UPDATE] `forwardingFilterOption` と `ConnectMessage.forwardingFilter` の非推奨メッセージを Sora の廃止状況に合わせる
   - Sora 2025 年 12 月リリースで `forwarding_filter` が廃止されたことを反映し、廃止済みである旨と移行先を案内する文言に変更する
   - `SoraMediaChannel` と `SignalingChannelImpl` は `forwardingFiltersOption`、`ConnectMessage` は `forwardingFilters` を案内する
