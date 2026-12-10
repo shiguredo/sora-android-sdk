@@ -33,6 +33,9 @@ Please read https://github.com/shiguredo/oss before use.
 - フロント / リアカメラ切り替えとキャプチャフォーマット変更に対応
 - 各種カメラ設定を利用できる
   - 解像度・フレームレート・フロントカメラ優先・初期ハードミュート
+- 送信するカメラ映像の出力サイズと、映像の収め方 (contain / cover) を指定できる
+  - contain は黒余白を付けて映像全体を収め、cover は出力サイズいっぱいに拡大してはみ出した部分を切り取る
+  - `SoraCameraConfig.videoFit` で指定する
 - ステレオ音声の送信・受信に対応
   - 送信は `SoraAudioOption.useStereoInput`、受信は `SoraAudioOption.useStereoOutput` と `SoraAudioOption.audioAttributes` で指定できる
 - 受信した音声データを PCM 形式で取得できる

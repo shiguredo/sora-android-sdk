@@ -4,6 +4,7 @@ import android.content.Context
 import jp.shiguredo.sora.sdk.channel.option.SoraMediaOption.SoraCameraConfig
 import jp.shiguredo.sora.sdk.util.SoraLogger
 import org.webrtc.CameraVideoCapturer
+import org.webrtc.CapturerObserver
 import org.webrtc.EglBase
 import org.webrtc.PeerConnectionFactory
 import org.webrtc.SurfaceTextureHelper
@@ -40,13 +41,39 @@ class RTCLocalVideoManager(
         SoraLogger.d(TAG, "initTrack isScreencast=${capturer.isScreencast}")
         surfaceTextureHelper =
             SurfaceTextureHelper.create("CaptureThread", eglContext)
-        source = factory.createVideoSource(capturer.isScreencast)
-        capturer.initialize(surfaceTextureHelper, appContext, source!!.capturerObserver)
+        val videoSource = factory.createVideoSource(capturer.isScreencast)
+        source = videoSource
+        capturer.initialize(surfaceTextureHelper, appContext, createCapturerObserver(videoSource.capturerObserver))
 
         val trackId = UUID.randomUUID().toString()
-        track = factory.createVideoTrack(trackId, source)
+        track = factory.createVideoTrack(trackId, videoSource)
         track?.setEnabled(true)
         SoraLogger.d(TAG, "created track => $trackId, $track")
+    }
+
+    /**
+     * 必要に応じてフレーム変換用の [CapturerObserver] を生成する.
+     *
+     * 変換設定が無い場合、画面共有の場合、出力サイズが無効な場合は元の observer を返す.
+     */
+    private fun createCapturerObserver(downstream: CapturerObserver): CapturerObserver {
+        val videoFit = cameraConfig?.videoFit ?: return downstream
+        if (!CameraVideoFit.shouldApply(videoFit, capturer.isScreencast)) {
+            if (capturer.isScreencast) {
+                SoraLogger.w(TAG, "videoFit is ignored for screencast")
+            } else {
+                SoraLogger.w(
+                    TAG,
+                    "videoFit is ignored: invalid output size=${videoFit.width}x${videoFit.height}",
+                )
+            }
+            return downstream
+        }
+        SoraLogger.d(
+            TAG,
+            "enabled videoFit: output=${videoFit.width}x${videoFit.height} mode=${videoFit.mode}",
+        )
+        return CameraVideoFitCapturerObserver(downstream, videoFit)
     }
 
     fun dispose() {

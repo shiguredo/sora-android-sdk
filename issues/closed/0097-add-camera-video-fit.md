@@ -1,7 +1,7 @@
 # 送信するカメラ映像の出力サイズ指定と contain / cover に対応する
 
 - Created: 2026-09-10
-- Completed: {YYYY-MM-DD}
+- Completed: 2026-12-09
 - Branch: feature/add-camera-video-fit
 - Polished: 2026-12-04
 
@@ -127,3 +127,26 @@
 - `0113`: 受信した `VideoFrame` のメタデータ表示を扱う。本 issue は送信側の映像加工を扱う。
 
 ## 解決方法
+
+### 実装
+
+- `SoraMediaOption.SoraVideoFit` と `SoraCameraConfig.videoFit` を追加し、出力サイズを回転適用後の表示向きで指定できるようにした。
+- `CameraVideoFit` に contain / cover の変換計画と画素変換を実装し、`RTCLocalVideoManager` の `CapturerObserver` をラップして変換後のフレームを `VideoSource` へ渡すようにした。
+- cover は `VideoFrame.Buffer.cropAndScale` を使い、contain は `toI420` / `I420Rotate` / `I420Scale` / 黒塗り / 中央コピーで実装した。
+- `copyPlane` は `YuvConverter` が返す padded stride を正しく扱うよう、行ごとの `limit` と `position` の順序を修正した。
+- 出力サイズ未指定、無効サイズ、画面共有の場合は従来の経路を維持した。
+- `README.md`、`skills/sora-android-sdk/SKILL.md`、`CHANGES.md` を更新した。
+
+### 検証
+
+- `./gradlew build` が成功した。JVM unit test は 115 件中失敗 0、skip 2。
+- `./gradlew :sora-android-sdk:assembleDebugAndroidTest` が成功した。
+- Gradle Managed Device の `CameraVideoFitConversionTest` は 15 件すべて成功した。
+- Pixel 7a の実機で以下を確認した。
+  - `640x480` → `640x640` CONTAIN で上下の黒帯が表示されること
+  - `720x1280` の contain / cover
+  - 縦持ち / 横持ち、フロント / リアの 4 通り
+  - ハードミュートの stop / start
+  - `changeCaptureFormat` 後も `videoFit` が維持されること
+  - 画面共有 (`VideoCapturer.isScreencast` が true) では変換されないこと
+  - 640x480 / 1280x720 / 1920x1080 の contain / cover を 30fps で継続でき、dropped frame が出ないこと

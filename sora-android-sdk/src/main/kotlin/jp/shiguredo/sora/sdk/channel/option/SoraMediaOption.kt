@@ -15,7 +15,41 @@ class SoraMediaOption {
     }
 
     /**
-     * SDK 内部で CameraVideoCapturer を生成・管理するためのオプションです.
+     * 送信する映像の出力サイズとフィットモードを表すクラスです.
+     *
+     * 出力サイズは回転適用後の表示向きで指定します.
+     * 幅と高さの両方が 2 以上の偶数の場合だけ有効です.
+     *
+     * 出力サイズが取得サイズより大きい場合の拡大も許可します.
+     *
+     * @param width 出力映像の幅
+     * @param height 出力映像の高さ
+     * @param mode 映像を出力サイズへ収める方法. 既定値は [FitMode.COVER]
+     */
+    data class SoraVideoFit
+        @JvmOverloads
+        constructor(
+            val width: Int,
+            val height: Int,
+            val mode: FitMode = FitMode.COVER,
+        ) {
+            /**
+             * 映像を出力サイズへ収める方法.
+             */
+            enum class FitMode {
+                /** 映像全体が出力サイズ内に収まるように拡大縮小し、余白を黒で塗る. */
+                CONTAIN,
+
+                /** 出力サイズいっぱいに拡大縮小し、はみ出した部分を切り取る. */
+                COVER,
+            }
+        }
+
+    /**
+     * カメラの取得設定と、送信する映像の変換設定を表すクラスです.
+     *
+     * SDK 内部で CameraVideoCapturer を生成する場合と、利用者提供の VideoCapturer に
+     * 映像変換設定を適用する場合に使用します.
      *
      * @param captureType 映像の取得元
      * @param width 映像の幅
@@ -31,7 +65,20 @@ class SoraMediaOption {
         var frameRate: Int = 30,
         val frontFacingFirst: Boolean = true,
         val initialVideoHardMute: Boolean = false,
-    )
+    ) {
+        /**
+         * 送信する映像の出力サイズとフィットモード.
+         *
+         * null または無効なサイズの場合は取得サイズをそのまま送信します.
+         * 接続開始時に解決されるため、接続中に変更しても反映されません. 変更する場合は再接続してください.
+         * `VideoCapturer.isScreencast` が true の画面共有では変換されません.
+         * 指定したサイズは変換直後のフレームサイズであり、最終的なエンコード解像度は
+         * `VideoSource` の適応や `SoraMediaOption.hardwareVideoEncoderResolutionAdjustment` で変わり得ます.
+         * `data class` の `copy()` / `equals()` / `hashCode()` / `toString()` には含まれないため、
+         * `copy()` を使う場合は設定し直してください.
+         */
+        var videoFit: SoraVideoFit? = null
+    }
 
     internal var audioDownstreamEnabled = false
     internal var audioUpstreamEnabled = false
@@ -130,6 +177,9 @@ class SoraMediaOption {
      * - `org.webrtc.VideoCapturer`
      * - `org.webrtc.EglBase`
      * - `org.webrtc.EglBase.Context`
+     *
+     * 利用者提供の `VideoCapturer` に `videoFit` を適用する場合は、`cameraConfig` に
+     * `videoFit` を設定して渡してください. `cameraConfig` が null の場合は変換されません.
      *
      * @param capturer `VideoCapturer` インスタンス
      * @param eglContext Egl コンテキスト
