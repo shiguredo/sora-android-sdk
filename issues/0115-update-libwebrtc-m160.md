@@ -1,7 +1,7 @@
 # libwebrtc を m160.8195.0.1 に更新する
 
 - Created: 2026-12-17
-- Completed: {YYYY-MM-DD}
+- Completed: 2026-12-17
 - Branch: feature/update-libwebrtc-m160
 - Polished: 2026-12-17
 
@@ -87,7 +87,20 @@ M156 と M160 の AAR の `classes.jar` の比較、および M160 の [Logging.
 
 ## 解決方法
 
-未着手
+libwebrtc を `m156.8078.5.1` から `m160.8195.0.1` に更新する対応を実施した。
+
+- `gradle/libs.versions.toml` の `[versions].libwebrtc` を `m160.8195.0.1` に更新した。JitPack から `com.github.shiguredo-webrtc-build:webrtc-build:m160.8195.0.1` を解決でき、`BuildConfig.LIBWEBRTC_VERSION` は `160.8195.0.1` になる。
+- `PeerChannelImpl.initializeIfNeeded` のログ初期化を `LoggingConfig` と `Logging.initialize` に移行した。`SoraLogger.libwebrtcLogEnabled` を最初の `PeerConnectionFactory` 初期化試行時に評価し、有効な場合は `LoggingConfig.builder().setDebugSeverity(Logging.Severity.LS_INFO).build()` を `PeerConnectionFactory.initialize` より前に `Logging.initialize` へ渡す。`Logging.initialize` が false を返した場合は `SoraLogger.w` で英語の警告を出力し、接続処理を継続する。無効な場合は `Logging.initialize` を呼ばない。
+- `SoraLogger` の KDoc を新しいログ API とプロセス全体の制約に合わせて更新した。`README.md` のバッジ、`skills/sora-android-sdk/SKILL.md` のバージョン、ログ初期化の制約、削除されたログ API の移行方法 (`setMinSeverity`、`addSink`、`setDebugSeverity(LS_NONE)` の併用、sink の制約)、`CHANGES.md` の `## develop` を更新した。
+
+検証結果:
+
+- JDK 25 で `./gradlew ktlintCheck build :sora-android-sdk:assembleDebugAndroidTest` が成功した。
+- AVD Pixel_7 (sdk_gphone64_arm64、Android 16 / API 36) で別プロセスずつ確認した。
+  - `SoraLogger.libwebrtcLogEnabled` の既定値 false では SDK から `Logging.initialize` が呼ばれない。
+  - SDK が先に初期化する場合、`SoraLogger.libwebrtcLogEnabled = true` で `Logging.initialize` が先に呼ばれ、後からの `Logging.initialize` は false を返す。logcat に libwebrtc のログが出力される。
+  - 他のコードが先に `Logging.initialize` を呼んでいる場合、SDK は `PeerChannelImpl` の警告を logcat に出力し、初期化処理を継続する。
+- E2E テスト (`pixelApi35AndroidE2ETest`) は CI で確認する。
 
 ## 参考
 
