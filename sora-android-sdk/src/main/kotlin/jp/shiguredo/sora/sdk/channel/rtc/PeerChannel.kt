@@ -17,6 +17,7 @@ import org.webrtc.DataChannel
 import org.webrtc.IceCandidate
 import org.webrtc.IceCandidateErrorEvent
 import org.webrtc.Logging
+import org.webrtc.LoggingConfig
 import org.webrtc.MediaStream
 import org.webrtc.MediaStreamTrack
 import org.webrtc.PeerConnection
@@ -198,6 +199,10 @@ class PeerChannelImpl(
 
         private var isInitialized = false
 
+        // 最初の PeerConnectionFactory 初期化試行時にだけ SoraLogger.libwebrtcLogEnabled を評価する。
+        // 初期化が例外で失敗した後の再試行では、ログ設定を再評価しない。
+        private var libwebrtcLoggingConfigEvaluated = false
+
         // 2 回目以降の呼び出しで異なる useTracer 値が指定されたことを検知するために初回の値を保持する
         private var initialUseTracer: Boolean? = null
 
@@ -213,6 +218,25 @@ class PeerChannelImpl(
             useTracer: Boolean,
         ) {
             if (!isInitialized) {
+                if (!libwebrtcLoggingConfigEvaluated) {
+                    libwebrtcLoggingConfigEvaluated = true
+                    if (SoraLogger.libwebrtcLogEnabled) {
+                        // libwebrtc のログ初期化は PeerConnectionFactory の初期化より前に行う必要がある。
+                        // Logging.initialize はプロセスで 1 回だけ有効なので、他のコードが先に
+                        // 初期化している場合は false が返る。
+                        val logConfig =
+                            LoggingConfig
+                                .builder()
+                                .setDebugSeverity(Logging.Severity.LS_INFO)
+                                .build()
+                        if (!Logging.initialize(logConfig)) {
+                            SoraLogger.w(
+                                TAG,
+                                "libwebrtc logging is already initialized. SoraLogger.libwebrtcLogEnabled=true is ignored.",
+                            )
+                        }
+                    }
+                }
                 val options =
                     PeerConnectionFactory.InitializationOptions
                         .builder(context)
@@ -220,9 +244,6 @@ class PeerChannelImpl(
                         .setFieldTrials("")
                         .createInitializationOptions()
                 PeerConnectionFactory.initialize(options)
-                if (SoraLogger.libwebrtcLogEnabled) {
-                    Logging.enableLogToDebugOutput(Logging.Severity.LS_INFO)
-                }
                 isInitialized = true
                 initialUseTracer = useTracer
             } else if (useTracer != initialUseTracer) {

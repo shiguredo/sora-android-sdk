@@ -17,12 +17,12 @@ description: 時雨堂の WebRTC SFU Sora 向け Android クライアント SDK 
 
 - Android 5 以降 (minSdk 21)。エミュレーターでの動作は保証しない
 - Android Studio 2025.3.4 以降
-- Gradle ビルドには JDK 25 以降が必要 (`libwebrtc` 156.8078.5.1 の `classes.jar` が Java 25 class file のため)
+- Gradle ビルドには JDK 25 以降が必要 (`libwebrtc` 160.8195.0.1 の `classes.jar` が Java 25 class file のため)
 - WebRTC SFU Sora 2025.2.0 以降
 
 ## 依存ライブラリ
 
-- `com.github.shiguredo-webrtc-build:webrtc-build:m156.8078.5.1` (libwebrtc 156.8078.5.1) — `api` 依存なので利用側の `compileClasspath` に `org.webrtc.*` が公開される
+- `com.github.shiguredo-webrtc-build:webrtc-build:m160.8195.0.1` (libwebrtc 160.8195.0.1) — `api` 依存なので利用側の `compileClasspath` に `org.webrtc.*` が公開される
 - Gson (シグナリング JSON)
 - OkHttp (WebSocket)
 - kotlinx.coroutines
@@ -297,9 +297,30 @@ SDK と libwebrtc のログ出力を制御する。
 | プロパティ | 説明 |
 |---|---|
 | `SoraLogger.enabled` | SDK 自身のログを logcat に出力するかどうか (デフォルトは `false`) |
-| `SoraLogger.libwebrtcLogEnabled` | libwebrtc のネイティブログを logcat に出力するかどうか (デフォルトは `false`)。logcat のタグは `libjingle` |
+| `SoraLogger.libwebrtcLogEnabled` | libwebrtc のネイティブログを logcat に出力するかどうか (デフォルトは `false`)。logcat のタグはネイティブの `RTC_LOG` では出力元のファイル名、Java の `Logging` API では指定したタグ |
 
-`SoraLogger.libwebrtcLogEnabled` は最初の `PeerConnectionFactory` の初期化時にのみ参照されるため、最初の接続前に指定する。
+`SoraLogger.libwebrtcLogEnabled` は最初の `PeerConnectionFactory` 初期化試行時にのみ参照されるため、最初の接続前に指定する。最初の `PeerConnectionFactory` 初期化が失敗して再試行する場合も、値は再評価されない。
+
+- libwebrtc のログ初期化はプロセスで 1 回だけ有効で、最初の `Logging.initialize` だけが設定を反映する
+- 他のコードや libwebrtc のネイティブコードが先にログを初期化している場合、`SoraLogger.libwebrtcLogEnabled = true` の設定は反映されない
+  - `Logging.initialize` が false を返した場合は、`SoraLogger.enabled` が true のときに SDK が警告を logcat に出力する
+  - ネイティブライブラリの読み込み前に SDK が呼んだ設定が、読み込み時にネイティブコードによって無視された場合は、libwebrtc の `Logging` が警告を出力する
+- SDK が先に初期化した場合、同じプロセス内の他のコードが後から `Logging.initialize` を呼んでも設定は反映されない
+- `SoraLogger.libwebrtcLogEnabled = false` のときは、SDK から `Logging.initialize` を呼ばず、libwebrtc の既定動作を維持する
+- ネイティブライブラリの読み込み後、Java の `org.webrtc.Logging` のログもネイティブログへ転送され、出力は `LoggingConfig` の `debugSeverity` に従う。libwebrtc の既定の release ビルドでは、SDK が `Logging.initialize` を呼ばなければ logcat に出力されず、`SoraLogger.libwebrtcLogEnabled = true` のときは `LS_INFO` 以上のログが出力される
+
+libwebrtc の `Logging.enableLogToDebugOutput`、`Logging.enableLogThreads`、`Logging.enableLogTimeStamps`、`PeerConnectionFactory.InitializationOptions.Builder.setInjectableLogger` は M160 で削除された。これらを直接利用している場合は、次の対応で `LoggingConfig` と `Logging.initialize` へ移行する。`Logging.initialize` は `PeerConnectionFactory.initialize` より前 (自前でネイティブライブラリを読み込む場合はその読み込み前) に呼ぶ。
+
+| M156 の API | M160 の移行先 |
+|---|---|
+| `Logging.enableLogToDebugOutput(severity)` | `LoggingConfig.Builder.setDebugSeverity(severity)` を設定して `Logging.initialize` |
+| `Logging.enableLogThreads()` | `LoggingConfig.Builder.setLogThreads(true)` を設定して `Logging.initialize` |
+| `Logging.enableLogTimeStamps()` | `LoggingConfig.Builder.setLogTimestamps(true)` を設定して `Logging.initialize` |
+| `PeerConnectionFactory.InitializationOptions.Builder.setInjectableLogger(loggable, severity)` | `LoggingConfig.Builder.addSink(loggable)` と `setMinSeverity(severity)` を設定して `Logging.initialize` |
+
+設定は 1 つの `LoggingConfig` にまとめ、`Logging.initialize` を 1 回だけ呼ぶ。
+
+`addSink` は出力先を追加するだけで、旧 `setInjectableLogger` のようにデバッグ出力を無効化しない。従来の挙動を維持する場合は `setDebugSeverity(Logging.Severity.LS_NONE)` を併用する。sink にはネイティブで整形された行が渡され、プロセス終了まで解除できず、ログ出力スレッドから同期されずに呼ばれるため、thread-safe に実装する必要がある。
 
 #### 非推奨 API
 
