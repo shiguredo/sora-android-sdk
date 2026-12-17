@@ -3,7 +3,7 @@
 - Created: 2026-12-17
 - Completed: {YYYY-MM-DD}
 - Branch: feature/update-libwebrtc-m160
-- Polished: {YYYY-MM-DD}
+- Polished: 2026-12-17
 
 ## 目的
 
@@ -29,25 +29,26 @@ M156 と M160 の AAR の `classes.jar` の比較、および M160 の [Logging.
 | 変更 | 該当する SDK の箇所 | 影響 |
 | --- | --- | --- |
 | Android のログ API の置き換え (M160) | `PeerChannelImpl.initializeIfNeeded`、`SoraLogger` | `Logging.enableLogToDebugOutput`、`Logging.enableLogThreads`、`Logging.enableLogTimeStamps` が削除され、`LoggingConfig` と `Logging.initialize(LoggingConfig)` が追加された。SDK の現在の実装は削除済みメソッドを呼んでおりコンパイルできない |
-| `Logging.initialize` のプロセス全体の制約 (M160) | `PeerChannelImpl.initializeIfNeeded`、`SoraLogger.libwebrtcLogEnabled` | `Logging.initialize` はプロセスで 1 回だけ有効で、`PeerConnectionFactory.initialize` より前に呼ぶ契約である。既にログが初期化されている場合は false を返し、設定は反映されない。native ライブラリ読み込み前に呼んだ設定も、読み込み時に native コードが先にログを出力していれば無視される |
-| sink 注入 API の置き換え (M160) | なし | `PeerConnectionFactory.InitializationOptions.Builder.setInjectableLogger(Loggable, Severity)` が削除された。sink は `LoggingConfig.addSink(Loggable)` で `Logging.initialize` 時に登録する形になり、プロセス終了まで解除できない。SDK 内に利用箇所はない |
+| `Logging.initialize` のプロセス全体の制約 (M160) | `PeerChannelImpl.initializeIfNeeded`、`SoraLogger.libwebrtcLogEnabled` | `Logging.initialize` はプロセスで 1 回だけ有効で、`PeerConnectionFactory.initialize` より前に呼ぶ契約である。既にログが初期化されている場合は false を返し、設定は反映されない。native ライブラリ読み込み前に呼んだ設定も、読み込み時に native コードが先にログを出力していれば無視され、libwebrtc の `Logging` が警告を出力する |
+| sink 注入 API の置き換え (M160) | なし | `PeerConnectionFactory.InitializationOptions.Builder.setInjectableLogger(Loggable, Severity)` が削除された。sink は `LoggingConfig.Builder.addSink(Loggable)` で `Logging.initialize` 時に登録する形になり、プロセス終了まで解除できない。SDK 内に利用箇所はない |
 | `PeerConnection.createSender` の削除 (M160) | なし | SDK 内に利用箇所はない |
 | 専用 worker thread の廃止 (M156) | なし | Android の `PeerConnectionFactory` は M156 時点で既に network thread を worker thread として使っており、追加対応は不要である |
 
 ### 公開 API への影響
 
 - `SoraLogger.libwebrtcLogEnabled` のシグネチャと既定値は変わらない。既存の呼び出しは変更不要である。
-- `Logging.initialize` はプロセスで 1 回だけ有効である。アプリや他のライブラリが先に WebRTC のログを初期化している場合、`SoraLogger.libwebrtcLogEnabled = true` を設定しても SDK からはログ設定を反映できない。SDK はクラッシュせず、設定が反映されない旨を SDK のログに出力する。
+- `Logging.initialize` はプロセスで 1 回だけ有効である。アプリや他のライブラリが先に WebRTC のログを初期化している場合、`SoraLogger.libwebrtcLogEnabled = true` を設定しても SDK からはログ設定を反映できない。`Logging.initialize()` が false を返した場合は SDK が `SoraLogger.w` で警告を出力し (`SoraLogger.enabled` が true のときに logcat に出力される)、ネイティブコードが先にログを出力して設定が無視される場合は libwebrtc の `Logging` が警告を出力する。いずれの場合も SDK はクラッシュせず接続処理を継続する。
 - SDK が先にログを初期化した場合、同じプロセス内の他のコードが後から `Logging.initialize` を呼んでも設定は反映されない。SDK は `SoraLogger.libwebrtcLogEnabled` が false のときは `Logging.initialize` を呼ばず、他のコードの初期化を妨げない。
-- libwebrtc が削除した `Logging.enableLogToDebugOutput`、`Logging.enableLogThreads`、`Logging.enableLogTimeStamps`、`PeerConnectionFactory.InitializationOptions.Builder.setInjectableLogger` をアプリが直接利用している場合は、`LoggingConfig` と `Logging.initialize` へ移行する必要がある。ログ出力先を注入していた場合は `LoggingConfig.addSink` へ移行する。sink はプロセス終了まで解除できず、ログ出力スレッドから同期されずに呼ばれるため、thread-safe に実装する必要がある。
+- libwebrtc が削除した `Logging.enableLogToDebugOutput`、`Logging.enableLogThreads`、`Logging.enableLogTimeStamps`、`PeerConnectionFactory.InitializationOptions.Builder.setInjectableLogger` をアプリが直接利用している場合は、`LoggingConfig` と `Logging.initialize` へ移行する必要がある。ログ出力先を注入していた場合は `LoggingConfig.Builder.addSink` へ移行する。sink はプロセス終了まで解除できず、ログ出力スレッドから同期されずに呼ばれるため、thread-safe に実装する必要がある。
 
 ## 設計方針
 
 - `gradle/libs.versions.toml` の `[versions].libwebrtc` を `m160.8195.0.1` に更新する。依存座標とバージョン参照は変更しない。
 - `PeerChannelImpl.initializeIfNeeded` のログ初期化を新しい `LoggingConfig` API に移行する。`Logging.initialize()` は `PeerConnectionFactory.initialize()` より前に呼び、プロセスで一度だけ初期化する既存の経路を維持する。
-  - `SoraLogger.libwebrtcLogEnabled` が true のときは、`LoggingConfig.builder().setDebugSeverity(Logging.Severity.LS_INFO).build()` を `Logging.initialize()` に渡す。`Logging.initialize()` が false を返した場合は再試行せず、SDK のログに警告を出力したうえで接続処理を継続する。
-  - false のときは `Logging.initialize()` を呼ばない。これにより、release ビルドの libwebrtc の既定動作を維持し、アプリや他のライブラリが独自にログを初期化できる状態を保つ。
-- `SoraLogger` の KDoc を新しい API とプロセス全体の制約に合わせて更新する。`Logging.enableLogToDebugOutput` の記述を削除し、`Logging.initialize` がプロセスで 1 回だけ有効であること、他のコードが先に初期化している場合は設定が反映されないこと、false のときは SDK から初期化しないことを記載する。
+  - `SoraLogger.libwebrtcLogEnabled` が true のときは、`LoggingConfig.builder().setDebugSeverity(Logging.Severity.LS_INFO).build()` を `Logging.initialize()` に渡す。
+  - `Logging.initialize()` が false を返した場合は再試行せず、`SoraLogger.w` で英語の警告を出力したうえで接続処理を継続する。`SoraLogger.w` は `SoraLogger.enabled` が true のときに logcat に出力される。
+  - `SoraLogger.libwebrtcLogEnabled` が false のときは `Logging.initialize()` を呼ばない。これにより、release ビルドの libwebrtc の既定動作を維持し、アプリや他のライブラリが独自にログを初期化できる状態を保つ。
+- `SoraLogger` の KDoc を新しい API とプロセス全体の制約に合わせて更新する。`Logging.enableLogToDebugOutput` の記述を削除し、`Logging.initialize` がプロセスで 1 回だけ有効であること、他のコードが先に初期化している場合は設定が反映されないこと、`SoraLogger.libwebrtcLogEnabled` が false のときは SDK から `Logging.initialize` を呼ばないことを記載する。
 - `skills/sora-android-sdk/SKILL.md` の依存バージョンと JDK 要件の説明を `m160.8195.0.1` / `160.8195.0.1` に更新する。あわせて `SoraLogger.libwebrtcLogEnabled` の説明に新しいログ初期化の制約を追記する。
 - `CHANGES.md` の `## develop` に `[UPDATE] libwebrtc を 160.8195.0.1 に上げる` を追加する。libwebrtc のログ API の変更、`SoraLogger.libwebrtcLogEnabled` の既存の呼び出しは変更不要であること、プロセス全体の初期化制約、削除されたログ API を直接利用している場合の移行先を記載する。
 - `README.md` のバッジを `libwebrtc-160.8195` / `branch-heads/8195` に更新する。
@@ -57,9 +58,9 @@ M156 と M160 の AAR の `classes.jar` の比較、および M160 の [Logging.
 
 - `gradle/libs.versions.toml` の `[versions].libwebrtc` が `m160.8195.0.1` になっていること。
 - JitPack から `com.github.shiguredo-webrtc-build:webrtc-build:m160.8195.0.1` を解決し、JDK 25 で `./gradlew build` が成功すること。
-- SDK から `Logging.enableLogToDebugOutput`、`Logging.enableLogThreads`、`Logging.enableLogTimeStamps` への参照がなくなり、`Logging.initialize` が `PeerConnectionFactory.initialize` より前に呼ばれること。
+- SDK から `Logging.enableLogToDebugOutput` への参照がなくなり、`Logging.enableLogThreads` と `Logging.enableLogTimeStamps` への参照もないこと。`Logging.initialize` が `PeerConnectionFactory.initialize` より前に呼ばれること。
 - `SoraLogger.libwebrtcLogEnabled` が true のとき、SDK がプロセスで最初にログを初期化する場合は libwebrtc のログが logcat に出力され、false のときは SDK から `Logging.initialize` を呼ばず、libwebrtc の既定動作を維持すること。
-- 他のコードが先に WebRTC のログを初期化している場合に、`SoraLogger.libwebrtcLogEnabled` が true でもクラッシュせず、設定が反映されない旨の警告が SDK のログに出力されること。SDK が先に初期化した場合に他のコードの `Logging.initialize` が反映されない制約がドキュメントに記載されていること。
+- `Logging.initialize()` が false を返した場合に、`SoraLogger.libwebrtcLogEnabled` が true でもクラッシュせず、`SoraLogger.enabled` が true のときに設定が反映されない旨の警告が SDK のログに出力されること。ネイティブコードが先にログを出力して設定が無視される場合は libwebrtc の `Logging` が警告を出力することをドキュメントに記載すること。SDK が先に初期化した場合に他のコードの `Logging.initialize` が反映されない制約がドキュメントに記載されていること。
 - 既存の単体テストと E2E テスト (`pixelApi35AndroidE2ETest`) が成功すること。
 - `SDKInfo.libwebrtcInfo()` が `Shiguredo-build M160 (160.8195.0.1 af168e8)` を返すこと。
 - `README.md`、`skills/sora-android-sdk/SKILL.md`、`SoraLogger` の KDoc、`CHANGES.md` が新しいバージョンとログ初期化の制約に更新されていること。
@@ -80,7 +81,7 @@ M156 と M160 の AAR の `classes.jar` の比較、および M160 の [Logging.
 - `Logging.initialize` はプロセスで 1 回だけ有効なため、次の組み合わせをそれぞれ別プロセスで確認する。
   - `SoraLogger.libwebrtcLogEnabled` を指定せずに接続したとき、SDK から `Logging.initialize` が呼ばれず、libwebrtc の既定動作 (release ビルドでは logcat への出力なし) のままであること。
   - `SoraLogger.libwebrtcLogEnabled = true` を最初の接続前に指定したとき、logcat に libwebrtc のログが出力されること。
-  - 他のコードが先に `Logging.initialize` を呼んだ状態で `SoraLogger.libwebrtcLogEnabled = true` を指定して接続したとき、クラッシュせず、設定が反映されない旨の警告が SDK のログに出力されること。
+  - 他のコードが先に `Logging.initialize` を呼んだ状態で `SoraLogger.libwebrtcLogEnabled = true` を指定して接続したとき、クラッシュせず、`SoraLogger.enabled = true` の状態で設定が反映されない旨の警告が SDK のログに出力されること。
   - SDK が先にログを初期化した後に他のコードが `Logging.initialize` を呼んだとき、後から呼んだ設定が反映されないこと。
 - connect メッセージまたは `SDKInfo.libwebrtcInfo()` の値が `Shiguredo-build M160 (160.8195.0.1 af168e8)` であることを確認する。
 
