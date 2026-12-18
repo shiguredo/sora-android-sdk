@@ -7,7 +7,8 @@ package jp.shiguredo.sora.sdk.channel.rtc
  * `SoraLogger.libwebrtcLogEnabled` が false の状態で `PeerConnectionFactory` の初期化に失敗し、
  * 再試行時に true へ変更する場合にも対応できるよう、初期化処理を実行したときだけ試行済みにします.
  *
- * このクラスはスレッドセーフではありません. 呼び出し側で排他制御してください.
+ * このクラスはスレッドセーフではありません.
+ * `PeerChannelImpl.initializeIfNeeded` の `@Synchronized` ロック内で使用してください.
  */
 internal class LibwebrtcLoggingInitializationState {
     private var isAttempted = false

@@ -25,10 +25,14 @@
   - @t-miya
 - [UPDATE] libwebrtc を 160.8195.0.1 に上げる
   - `SoraLogger.libwebrtcLogEnabled` による libwebrtc のログ初期化を `LoggingConfig` API に移行する
-  - 既存の設定方法は変更不要である
-  - libwebrtc のログ初期化はプロセスで 1 回だけ有効で、すでにログが初期化されている場合は設定が反映されない。SDK が呼んだ `Logging.initialize` が false を返した場合は、`SoraLogger.enabled` が true のときに SDK が警告を出力する
-  - logcat のタグはネイティブの `RTC_LOG` では出力元のファイル名、Java の `Logging` API では呼び出し元が指定した値になる。ネイティブライブラリの読み込み前は、Java の `org.webrtc.Logging` のログが `java.util.logging` に出力され、`SoraLogger.libwebrtcLogEnabled` の設定対象外になる
-  - libwebrtc の `Logging.enableLogToDebugOutput`、`Logging.enableLogThreads`、`Logging.enableLogTimeStamps`、`PeerConnectionFactory.InitializationOptions.Builder.setInjectableLogger` は削除された。移行先は `LoggingConfig` と `Logging.initialize` である。`PeerConnection.createSender` は `PeerConnection.addTrack` または `PeerConnection.addTransceiver` と `RtpTransceiver.getSender` へ移行する。`addTransceiver` は Unified Plan が前提である。詳細は `skills/sora-android-sdk/SKILL.md` を参照する
+    - `SoraLogger.libwebrtcLogEnabled` を設定する既存のアプリコードは変更不要
+    - libwebrtc のログ初期化はプロセスで 1 回だけ有効となり、すでにログが初期化されている場合は設定が反映されない
+    - logcat のタグはネイティブの `RTC_LOG` では出力元のファイル名、Java の `Logging` API では呼び出し元が指定した値になる。ネイティブライブラリの読み込み前は、Java の `org.webrtc.Logging` のログが `java.util.logging` に出力され、`SoraLogger.libwebrtcLogEnabled` の設定対象外になる
+  - libwebrtc の `Logging.enableLogToDebugOutput`、`Logging.enableLogThreads`、`Logging.enableLogTimeStamps`、`PeerConnectionFactory.InitializationOptions.Builder.setInjectableLogger` は削除ている
+    - 移行先は `LoggingConfig` と `Logging.initialize`
+  - `PeerConnection.createSender` は削除されている
+    - 移行先は `PeerConnection.addTrack` または `PeerConnection.addTransceiver` と `RtpTransceiver.getSender`
+    - `PeerConnection.addTransceiver` は Unified Plan が前提
   - @t-miya
 - [UPDATE] `forwardingFilterOption` と `ConnectMessage.forwardingFilter` の非推奨メッセージを Sora の廃止状況に合わせる
   - Sora 2025 年 12 月リリースで `forwarding_filter` が廃止されたことを反映し、廃止済みである旨と移行先を案内する文言に変更する
