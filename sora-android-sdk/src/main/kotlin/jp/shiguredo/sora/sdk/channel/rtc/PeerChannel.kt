@@ -199,9 +199,10 @@ class PeerChannelImpl(
 
         private var isInitialized = false
 
-        // 最初の PeerConnectionFactory 初期化試行時にだけ SoraLogger.libwebrtcLogEnabled を評価する。
-        // 初期化が例外で失敗した後の再試行では、ログ設定を再評価しない。
-        private var libwebrtcLoggingConfigEvaluated = false
+        // libwebrtc のログ初期化を試行済みかどうかを管理する。
+        // 初回の PeerConnectionFactory 初期化時に SoraLogger.libwebrtcLogEnabled が false で
+        // 初期化に失敗した後に true へ変更して再試行する場合に、ログを初期化できるようにする。
+        private val libwebrtcLoggingInitializationState = LibwebrtcLoggingInitializationState()
 
         // 2 回目以降の呼び出しで異なる useTracer 値が指定されたことを検知するために初回の値を保持する
         private var initialUseTracer: Boolean? = null
@@ -218,25 +219,7 @@ class PeerChannelImpl(
             useTracer: Boolean,
         ) {
             if (!isInitialized) {
-                if (!libwebrtcLoggingConfigEvaluated) {
-                    libwebrtcLoggingConfigEvaluated = true
-                    if (SoraLogger.libwebrtcLogEnabled) {
-                        // libwebrtc のログ初期化は PeerConnectionFactory の初期化より前に行う必要がある。
-                        // Logging.initialize はプロセスで 1 回だけ有効なので、他のコードが先に
-                        // 初期化している場合は false が返る。
-                        val logConfig =
-                            LoggingConfig
-                                .builder()
-                                .setDebugSeverity(Logging.Severity.LS_INFO)
-                                .build()
-                        if (!Logging.initialize(logConfig)) {
-                            SoraLogger.w(
-                                TAG,
-                                "libwebrtc logging is already initialized. SoraLogger.libwebrtcLogEnabled=true is ignored.",
-                            )
-                        }
-                    }
-                }
+                initializeLibwebrtcLoggingIfNeeded()
                 val options =
                     PeerConnectionFactory.InitializationOptions
                         .builder(context)
@@ -250,6 +233,28 @@ class PeerChannelImpl(
                 SoraLogger.w(
                     TAG,
                     "PeerConnectionFactory.initialize() already called with useTracer=$initialUseTracer. useTracer=$useTracer is ignored.",
+                )
+            }
+        }
+
+        // initializeIfNeeded のロック内で呼ばれる前提.
+        private fun initializeLibwebrtcLoggingIfNeeded() {
+            val initialized =
+                libwebrtcLoggingInitializationState.attemptIfNeeded(SoraLogger.libwebrtcLogEnabled) {
+                    // libwebrtc のログ初期化は PeerConnectionFactory の初期化より前に行う必要がある。
+                    // Logging.initialize はプロセスで 1 回だけ有効なので、他のコードが先に
+                    // 初期化している場合は false が返る。
+                    val logConfig =
+                        LoggingConfig
+                            .builder()
+                            .setDebugSeverity(Logging.Severity.LS_INFO)
+                            .build()
+                    Logging.initialize(logConfig)
+                }
+            if (initialized == false) {
+                SoraLogger.w(
+                    TAG,
+                    "libwebrtc logging is already initialized. SoraLogger.libwebrtcLogEnabled=true is ignored.",
                 )
             }
         }

@@ -297,17 +297,19 @@ SDK と libwebrtc のログ出力を制御する。
 | プロパティ | 説明 |
 |---|---|
 | `SoraLogger.enabled` | SDK 自身のログを logcat に出力するかどうか (デフォルトは `false`) |
-| `SoraLogger.libwebrtcLogEnabled` | libwebrtc のネイティブログを logcat に出力するかどうか (デフォルトは `false`)。logcat のタグはネイティブの `RTC_LOG` では出力元のファイル名、Java の `Logging` API では指定したタグ |
+| `SoraLogger.libwebrtcLogEnabled` | SDK から libwebrtc のログを logcat に出力するかどうか (デフォルトは `false`)。logcat のタグはネイティブの `RTC_LOG` では出力元のファイル名、Java の `Logging` API では呼び出し元が指定した値 |
 
-`SoraLogger.libwebrtcLogEnabled` は最初の `PeerConnectionFactory` 初期化試行時にのみ参照されるため、最初の接続前に指定する。最初の `PeerConnectionFactory` 初期化が失敗して再試行する場合も、値は再評価されない。
+`SoraLogger.libwebrtcLogEnabled` は初回の `PeerConnectionFactory` 初期化時に参照するため、最初の接続前に指定する。このプロパティが false の状態で初回の `PeerConnectionFactory` 初期化が失敗した場合に限り、再試行時に true へ変更すると `Logging.initialize` が呼ばれる。初回の初期化が成功した後や、一度 `Logging.initialize` を呼んだ後は、値を変更しても反映されない。
 
-- libwebrtc のログ初期化はプロセスで 1 回だけ有効で、最初の `Logging.initialize` だけが設定を反映する
-- 他のコードや libwebrtc のネイティブコードが先にログを初期化している場合、`SoraLogger.libwebrtcLogEnabled = true` の設定は反映されない
+- libwebrtc のログ初期化はプロセスで 1 回だけ有効で、2 回目以降の `Logging.initialize` は設定を反映しない
+  - 他のコードや libwebrtc のネイティブコードが先にログを初期化している場合、`SoraLogger.libwebrtcLogEnabled = true` の設定は反映されない
   - `Logging.initialize` が false を返した場合は、`SoraLogger.enabled` が true のときに SDK が警告を logcat に出力する
   - ネイティブライブラリの読み込み前に SDK が呼んだ設定が、読み込み時にネイティブコードによって無視された場合は、libwebrtc の `Logging` が警告を出力する
-- SDK が先に初期化した場合、同じプロセス内の他のコードが後から `Logging.initialize` を呼んでも設定は反映されない
-- `SoraLogger.libwebrtcLogEnabled = false` のときは、SDK から `Logging.initialize` を呼ばず、libwebrtc の既定動作を維持する
-- ネイティブライブラリの読み込み後、Java の `org.webrtc.Logging` のログもネイティブログへ転送され、出力は `LoggingConfig` の `debugSeverity` に従う。libwebrtc の既定の release ビルドでは、SDK が `Logging.initialize` を呼ばなければ logcat に出力されず、`SoraLogger.libwebrtcLogEnabled = true` のときは `LS_INFO` 以上のログが出力される
+- `SoraLogger.libwebrtcLogEnabled = false` のときは、SDK から `Logging.initialize` を呼ばず、libwebrtc の既定動作を維持する。libwebrtc の既定の release ビルドでは logcat に出力されない
+- ネイティブライブラリの読み込み前は、Java の `org.webrtc.Logging` のログが `java.util.logging` に出力され、この設定の対象外になる
+- ネイティブライブラリの読み込み後は、Java の `org.webrtc.Logging` のログも libwebrtc のログへ転送され、出力は `LoggingConfig.Builder.setDebugSeverity` で設定した閾値に従う
+
+独自の `LoggingConfig` を適用する場合は、`SoraLogger.libwebrtcLogEnabled` を false のままにして、SDK の初期化より前に `Logging.initialize` を呼ぶ。
 
 libwebrtc の `Logging.enableLogToDebugOutput`、`Logging.enableLogThreads`、`Logging.enableLogTimeStamps`、`PeerConnectionFactory.InitializationOptions.Builder.setInjectableLogger` は M160 で削除された。これらを直接利用している場合は、次の対応で `LoggingConfig` と `Logging.initialize` へ移行する。`Logging.initialize` は `PeerConnectionFactory.initialize` より前 (自前でネイティブライブラリを読み込む場合はその読み込み前) に呼ぶ。
 
@@ -316,17 +318,50 @@ libwebrtc の `Logging.enableLogToDebugOutput`、`Logging.enableLogThreads`、`L
 | `Logging.enableLogToDebugOutput(severity)` | `LoggingConfig.Builder.setDebugSeverity(severity)` を設定して `Logging.initialize` |
 | `Logging.enableLogThreads()` | `LoggingConfig.Builder.setLogThreads(true)` を設定して `Logging.initialize` |
 | `Logging.enableLogTimeStamps()` | `LoggingConfig.Builder.setLogTimestamps(true)` を設定して `Logging.initialize` |
-| `PeerConnectionFactory.InitializationOptions.Builder.setInjectableLogger(loggable, severity)` | `LoggingConfig.Builder.addSink(loggable)` と `setMinSeverity(severity)` を設定して `Logging.initialize` |
+| `PeerConnectionFactory.InitializationOptions.Builder.setInjectableLogger(loggable, severity)` | ログの出力先を登録する `LoggingConfig.Builder.addSink(loggable)` と `setMinSeverity(severity)` を設定して `Logging.initialize` |
 
 設定は 1 つの `LoggingConfig` にまとめ、`Logging.initialize` を 1 回だけ呼ぶ。
 
-`addSink` は出力先を追加するだけで、旧 `setInjectableLogger` のようにデバッグ出力を無効化しない。従来の挙動を維持する場合は `setDebugSeverity(Logging.Severity.LS_NONE)` を併用する。sink にはネイティブで整形された行が渡され、プロセス終了まで解除できず、ログ出力スレッドから同期されずに呼ばれるため、thread-safe に実装する必要がある。
+`addSink` はログの出力先を追加するだけで、旧 `setInjectableLogger` のようにデバッグ出力を無効化しない。logcat へのデバッグ出力を抑止する場合は `setDebugSeverity(Logging.Severity.LS_NONE)` を併用する。ログの出力先は Java とネイティブ双方のメッセージを受け取り、ネイティブで整形された行が渡される。プロセス終了まで解除できず、ログ出力スレッドから同期されずに呼ばれるため、スレッドセーフに実装する必要がある。
 
 #### 非推奨 API
 
 | 非推奨 | 代替 |
 |---|---|
 | `SoraLogger.libjingleEnabled` | `SoraLogger.libwebrtcLogEnabled` (将来のリリースで削除予定) |
+
+### PeerConnection.createSender の削除 (M160)
+
+SDK は `org.webrtc.*` のクラスを公開しているため、`PeerConnection.createSender` を直接利用している場合の移行方法を示す。
+
+M160 で `PeerConnection.createSender` が削除された。送信するトラックがある場合は `PeerConnection.addTrack(track, streamIds)`、トラックを関連付けずに送信側を準備する場合は `PeerConnection.addTransceiver` と `RtpTransceiver.getSender()` へ移行する。`addTrack` / `addTransceiver` は失敗時に `IllegalStateException` を投げる。
+
+M160 のログ API の移行方法は「SoraLogger」を参照する。
+
+- M156 の `createSender` は `SdpSemantics.PLAN_B` でのみ利用できた。移行先の `addTransceiver` は `SdpSemantics.UNIFIED_PLAN` が前提であるため、`PeerConnection.RTCConfiguration.sdpSemantics` を `UNIFIED_PLAN` に変更する
+- `createSender("audio", streamId)` は `MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO`、`createSender("video", streamId)` は `MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO` に対応する
+- `streamId` は `addTrack` の `streamIds`、または `RtpTransceiver.RtpTransceiverInit` の `streamIds` に指定する。音声と映像で同じストリーム ID を使う場合は、それぞれに同じ値を渡す
+- `RtpTransceiver.RtpTransceiverInit` の方向はデフォルトで `RtpTransceiver.RtpTransceiverDirection.SEND_RECV`。送信専用の場合は `RtpTransceiver.RtpTransceiverDirection.SEND_ONLY` を指定する
+
+```kotlin
+val transceiver =
+    peerConnection.addTransceiver(
+        MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO,
+        RtpTransceiver.RtpTransceiverInit(
+            RtpTransceiver.RtpTransceiverDirection.SEND_ONLY,
+            listOf("stream1"),
+        ),
+    )
+// Kotlin では RtpTransceiver.getSender() が sender プロパティとして参照できる
+val sender = transceiver.sender
+
+// 後から送信を開始する。第 2 引数は takeOwnership で、false はトラックの所有権を移さない。
+// setTrack は失敗時に false を返す。
+val started = sender.setTrack(videoTrack, false)
+if (!started) {
+    // 失敗時の処理
+}
+```
 
 ## DataChannel メッセージング
 

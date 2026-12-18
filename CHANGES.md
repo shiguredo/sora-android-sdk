@@ -24,18 +24,11 @@
   - 画面共有 (`VideoCapturer.isScreencast`) は変換対象外とする
   - @t-miya
 - [UPDATE] libwebrtc を 160.8195.0.1 に上げる
-  - `SoraLogger.libwebrtcLogEnabled` のログ出力を libwebrtc の `LoggingConfig` API に移行する
-  - `SoraLogger.libwebrtcLogEnabled` の既存の呼び出しは変更不要である
-  - libwebrtc のログ初期化はプロセスで 1 回だけ有効で、他のコードが先に初期化している場合は `SoraLogger.libwebrtcLogEnabled` の設定が反映されない
-  - SDK が先に初期化した場合、同じプロセス内の他のコードが後から `Logging.initialize` を呼んでも設定は反映されない
-  - libwebrtc の `Logging.enableLogToDebugOutput`、`Logging.enableLogThreads`、`Logging.enableLogTimeStamps`、`PeerConnectionFactory.InitializationOptions.Builder.setInjectableLogger` は削除された。直接利用している場合は次のように移行する
-    - `Logging.enableLogToDebugOutput(severity)` は `LoggingConfig.Builder.setDebugSeverity(severity)` へ移行する
-    - `Logging.enableLogThreads()` と `Logging.enableLogTimeStamps()` は `LoggingConfig.Builder.setLogThreads(true)` と `setLogTimestamps(true)` へ移行する
-    - `PeerConnectionFactory.InitializationOptions.Builder.setInjectableLogger(loggable, severity)` は `LoggingConfig.Builder.addSink(loggable)` と `setMinSeverity(severity)` へ移行する
-  - `Logging.initialize` は `PeerConnectionFactory.initialize` より前 (自前でネイティブライブラリを読み込む場合はその読み込み前) に呼ぶ必要がある
-  - `addSink` は出力先を追加するだけで、旧 `setInjectableLogger` のようにデバッグ出力を無効化しない。従来の挙動を維持する場合は `setDebugSeverity(Logging.Severity.LS_NONE)` を併用する
-  - sink はプロセス終了まで解除できず、ログ出力スレッドから同期されずに呼ばれるため thread-safe に実装する必要がある
-  - ネイティブライブラリの読み込み後、Java の `org.webrtc.Logging` のログもネイティブログへ転送され、出力は `LoggingConfig` の `debugSeverity` に従う。libwebrtc の既定の release ビルドでは、SDK が `Logging.initialize` を呼ばなければ logcat に出力されず、`SoraLogger.libwebrtcLogEnabled = true` のときは `LS_INFO` 以上のログが出力される
+  - `SoraLogger.libwebrtcLogEnabled` による libwebrtc のログ初期化を `LoggingConfig` API に移行する
+  - 既存の設定方法は変更不要である
+  - libwebrtc のログ初期化はプロセスで 1 回だけ有効で、すでにログが初期化されている場合は設定が反映されない。SDK が呼んだ `Logging.initialize` が false を返した場合は、`SoraLogger.enabled` が true のときに SDK が警告を出力する
+  - logcat のタグはネイティブの `RTC_LOG` では出力元のファイル名、Java の `Logging` API では呼び出し元が指定した値になる。ネイティブライブラリの読み込み前は、Java の `org.webrtc.Logging` のログが `java.util.logging` に出力され、`SoraLogger.libwebrtcLogEnabled` の設定対象外になる
+  - libwebrtc の `Logging.enableLogToDebugOutput`、`Logging.enableLogThreads`、`Logging.enableLogTimeStamps`、`PeerConnectionFactory.InitializationOptions.Builder.setInjectableLogger` は削除された。移行先は `LoggingConfig` と `Logging.initialize` である。`PeerConnection.createSender` は `PeerConnection.addTrack` または `PeerConnection.addTransceiver` と `RtpTransceiver.getSender` へ移行する。`addTransceiver` は Unified Plan が前提である。詳細は `skills/sora-android-sdk/SKILL.md` を参照する
   - @t-miya
 - [UPDATE] `forwardingFilterOption` と `ConnectMessage.forwardingFilter` の非推奨メッセージを Sora の廃止状況に合わせる
   - Sora 2025 年 12 月リリースで `forwarding_filter` が廃止されたことを反映し、廃止済みである旨と移行先を案内する文言に変更する
