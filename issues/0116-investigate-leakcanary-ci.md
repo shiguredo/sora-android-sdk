@@ -3,11 +3,13 @@
 - Created: 2026-12-24
 - Completed: {YYYY-MM-DD}
 - Branch: feature/investigate-leakcanary-ci
-- Polished: {YYYY-MM-DD}
+- Polished: 2026-12-24
 
 ## 目的
 
 E2E テストで Sora Android SDK のメモリリークを CI 上で自動検出できるようにするため、LeakCanary を instrumented test に組み込む方法と、CI で安定して動かすための設定を調査する。
+
+本 issue は調査と実証までを対象とし、本リポジトリへの本実装は別 issue で行う。検証用の一時変更は残さず、結果だけを本 issue に記録する。
 
 ## 現状
 
@@ -29,11 +31,13 @@ E2E テストで Sora Android SDK のメモリリークを CI 上で自動検出
 - 公式ドキュメントの [Leak detection in UI tests](https://square.github.io/leakcanary/ui-tests/) では、`androidTestImplementation` に `leakcanary-android-instrumentation`、アプリ側の `debugImplementation` に `leakcanary-android` を追加し、`LeakAssertions.assertNoLeaks()` または `DetectLeaksAfterTestSuccess` ルールでリークを検査するとしている。
 - `HeapDumpControl.iCanHasHeap()` は、既定では `org.junit.Test` または `leakcanary.LeakAssertions` がクラスパスにあると自動のヒープダンプを無効にする。instrumented test では `LeakAssertions.assertNoLeaks()` による明示的な検査が必要である。
 - `DetectLeaksAfterTestSuccess` はテスト成功時にのみ `assertNoLeaks()` を呼ぶ。テスト失敗時はリーク検査を実行せず、テストの失敗を覆い隠さない。
-- `AndroidDetectLeaksInterceptor.waitUntilReadyForHeapAnalysis()` は、監視対象のオブジェクトがなければヒープダンプを行わずに終了する。監視対象がある場合は idle sync と明示的な GC を行い、それでも残っていれば 2 秒の待機を 2 回行い、`AppWatcher.retainedDelayMillis` (既定 5 秒) に達するまで待って再度 GC する。それでも保持されていればヒープダンプと解析を行う。
-- `AppWatcher` のデフォルトの監視対象は Activity、Fragment、Fragment View、ViewModel、Root View、Service である。E2E テストが生成する `SoraMediaChannel` などの独自クラスは自動では監視されない。`AppWatcher.objectWatcher.expectWeaklyReachable()` で明示的に監視対象にするか、`LeakCanary.Config.leakingObjectFinder` に独自の `LeakingObjectFinder` を設定する必要がある。
+- `AndroidDetectLeaksInterceptor.waitUntilReadyForHeapAnalysis()` は、監視対象のオブジェクトがなければヒープダンプを行わずに終了する。監視対象がある場合は idle sync を行い、監視対象が残っていれば明示的な GC を行い、それでも残っていれば 2 秒待機して再度確認し、さらに 2 秒待機した後、`AppWatcher.retainedDelayMillis` (既定 5 秒) に達するまで待って再度 GC する。それでも保持されていればヒープダンプと解析を行う。
+- `AppWatcher` のデフォルトの監視対象は Activity、Fragment、Fragment View、ViewModel、Root View、Service である。E2E テストが生成する `SoraMediaChannel` などの独自クラスは自動では監視されない。`AppWatcher.objectWatcher.expectWeaklyReachable()` で明示的に監視対象にする必要がある。`LeakCanary.Config.leakingObjectFinder` に `FilteringLeakingObjectFinder` を設定する場合も、監視対象が 0 件だと `AndroidDetectLeaksInterceptor` がヒープダンプを行わずに終了するため、別途 1 件以上の監視対象が必要である。また、`FilteringLeakingObjectFinder` は既定の `KeyedWeakReferenceFinder` を置き換えるため、監視対象にしたいすべてのクラスを `LeakingObjectFilter` に含める必要がある。
 - LeakCanary が解析するのは Java ヒープである。ネイティブメモリのリークそのものは検出対象外である。
 
 ## 設計方針
+
+導入する場合の設計方針は次のとおり。
 
 ### 導入先
 
@@ -48,31 +52,37 @@ CI で実機またはエミュレータのテストを実行している `.githu
 ### 検出方法
 
 - `SoraE2ETestBase` に `DetectLeaksAfterTestSuccess` の JUnit ルールを追加する。`@After` の `tearDown()` もルールの内側で実行されるため、切断処理の後にリーク検査が走る。
-- `CameraVideoFitConversionTest` も検査対象にするかを決める。対象にする場合は共通のルール設定を同じ形で追加する。
-- `SoraMediaChannel` は自動監視の対象外であるため、テストで生成したチャンネルを切断後に `AppWatcher.objectWatcher.expectWeaklyReachable()` へ渡す。テストメソッド内で生成するローカル変数のチャンネルも漏れなく監視できるよう、共通ヘルパーで生成・登録するか、`LeakCanary.Config.leakingObjectFinder` を `FilteringLeakingObjectFinder` と `SoraMediaChannel` 向けの `LeakingObjectFilter` で置き換えるかを比較検討する。
-- `PeerChannel.disconnect()` の非同期処理が終わる前に検査すると、まだ解放中のオブジェクトをリークと誤検出する可能性がある。`SoraMediaChannel.Listener.onClose` は `SoraMediaChannel.internalDisconnect()` から同期的に呼ばれ、`PeerChannel.closeInternal()` の完了は待たない。非同期の解放完了をテストからどう待つか、または LeakCanary の待機時間内で完了するかを検討する。
-- リーク検出時の例外 `NoLeakAssertionFailedError` にはヒープ解析結果が含まれ、既存の `TEST-*.xml` とレポートの artifact に含まれる想定である。artifact にリークトレースが実際に含まれることと、資格情報や内部 URL が新たに保存されないことを確認する。
+- `CameraVideoFitConversionTest` も検査対象にするかを決める。対象にする場合は、`PeerConnectionFactory` など検査対象を `AppWatcher.objectWatcher.expectWeaklyReachable()` で監視したうえで、共通のルール設定を同じ形で追加する。
+- `SoraMediaChannel` は自動監視の対象外であるため、`SoraE2ETestBase.tearDown()` と各テストの切断箇所（`finally` を含む）で、テストで生成したチャンネルを切断後に `AppWatcher.objectWatcher.expectWeaklyReachable()` へ渡す。テストメソッド内で生成するローカル変数のチャンネルも漏れなく監視できるよう、共通ヘルパーで生成・登録する方法を基本とし、`FilteringLeakingObjectFinder` は見落としを補う併用案として比較検討する。`FilteringLeakingObjectFinder` を使う場合は、監視対象にしたいすべてのクラスを `LeakingObjectFilter` に含める。
+- `PeerChannel.disconnect()` の非同期処理が終わる前に検査すると、まだ解放中のオブジェクトをリークと誤検出する可能性がある。`SoraMediaChannel.Listener.onClose` は `SoraMediaChannel.internalDisconnect()` から同期的に呼ばれ、`PeerChannel.closeInternal()` の完了は待たない。非同期の解放完了をテストから待てるか、または LeakCanary の待機時間内に完了するかを検証し、待てない場合は SDK 側の変更方法と変更対象ファイルを本 issue に記載する。
+- リーク検出時の例外 `NoLeakAssertionFailedError` にはヒープ解析結果が含まれ、既存の `TEST-*.xml` とレポートの artifact に含まれる想定である。artifact にリークトレースが実際に含まれることを確認し、資格情報や内部 URL が新たに保存される場合は、保存前にマスクするか出力対象から外す。
 
 ### 検証項目
 
 - LeakCanary 2.14 が本リポジトリの AGP 9.2.1 / Kotlin 2.2.10 / JDK 25 / compileSdk 36 でビルドできること。
-- GMD の API 35 arm64 エミュレータで、instrumented test からのヒープダンプと解析が完了すること。
-- クリーンな E2E テストではリーク検査が失敗せず、追加時間が 45 分のタイムアウトに収まること。監視対象がある場合の待機時間 (GC、2 秒の待機 2 回、`retainedDelayMillis` 5 秒) と、リーク検出時のヒープダンプ・解析時間を実測する。
-- 意図的に `SoraMediaChannel` を保持したテストで `assertNoLeaks()` が失敗し、`NoLeakAssertionFailedError` とリークトレースがテストレポートに残ること。
-- テスト失敗時に `DetectLeaksAfterTestSuccess` がリーク検査を行わず、元の失敗が維持されること。
+- GMD の API 35 arm64 エミュレータで、意図的に保持した一時テストからヒープダンプと解析が完了すること。
+- クリーンな E2E テストではリーク検査が失敗せず、追加時間が 45 分のタイムアウトに収まること。監視対象がある場合の最大待機時間 (GC、2 秒の待機 2 回、`retainedDelayMillis` 5 秒) と、リーク検出時のヒープダンプ・解析時間を実測する。
+- 検証用に意図的に `SoraMediaChannel` を保持した一時テストで `assertNoLeaks()` が失敗し、`NoLeakAssertionFailedError` とリークトレースがテストレポートに残ること。検証後は一時テストを削除し、通常の E2E テストが失敗しないことを確認する。
+- 検証用に意図的に失敗する一時テストで、`DetectLeaksAfterTestSuccess` がリーク検査を行わず、元の失敗が維持されること。検証後は一時テストを削除する。
 
 ## 完了条件
 
 - CI (E2E テスト) に LeakCanary を導入するかどうか、導入する場合の依存関係・検査対象・監視方法・切断待ちの扱いを決定していること。
-- 導入する場合、変更対象ファイルと検証結果を本 issue に記載し、実装に着手できる状態になっていること。
+- 導入する場合、`CHANGES.md` を含む変更対象ファイルと検証結果を本 issue に記載し、実装用の issue を起票して実装に着手できる状態になっていること。導入しない場合は、その判断理由と検証結果を本 issue に記載すること。
+- 検証用に追加した一時的な変更や意図的に失敗させるテストは残さず、本 issue には検証結果だけを記録していること。
 
 ## 変更対象ファイル
+
+導入する場合に本実装で変更するファイルは次のとおり。
 
 - `gradle/libs.versions.toml`
 - `sora-android-sdk/build.gradle.kts`
 - `sora-android-sdk/src/androidTest/kotlin/jp/shiguredo/sora/sdk/SoraE2ETestBase.kt`
 - `sora-android-sdk/src/androidTest/kotlin/jp/shiguredo/sora/sdk/channel/rtc/CameraVideoFitConversionTest.kt` (検査対象にする場合)
 - テスト内のチャンネル生成・切断箇所
+- `sora-android-sdk/src/main/kotlin/jp/shiguredo/sora/sdk/channel/SoraMediaChannel.kt` (非同期の解放完了をテストから待てない場合)
+- `sora-android-sdk/src/main/kotlin/jp/shiguredo/sora/sdk/channel/rtc/PeerChannel.kt` (非同期の解放完了をテストから待てない場合)
+- `CHANGES.md` (`## develop` の `### misc` に追記)
 
 ## 関連 issue
 
