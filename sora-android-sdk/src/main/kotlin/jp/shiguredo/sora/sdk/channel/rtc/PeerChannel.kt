@@ -608,86 +608,7 @@ class PeerChannelImpl(
             }
 
             override fun onDataChannel(dataChannel: DataChannel) {
-                SoraLogger.d(
-                    TAG,
-                    "[rtc] @onDataChannel label=${dataChannel.label()}, id=${dataChannel.id()}" +
-                        " state=${dataChannel.state()}, bufferedAmount=${dataChannel.bufferedAmount()}",
-                )
-
-                val observer =
-                    object : DataChannel.Observer {
-                        val label = dataChannel.label()
-
-                        override fun onBufferedAmountChange(previouAmount: Long) {
-                            SoraLogger.d(
-                                TAG,
-                                "[rtc] @dataChannel.onBufferedAmountChange" +
-                                    " label=$label, id=${dataChannel.id()}" +
-                                    " state=${dataChannel.state()}, bufferedAmount=${dataChannel.bufferedAmount()}," +
-                                    " previousAmount=$previouAmount)",
-                            )
-                        }
-
-                        override fun onStateChange() {
-                            SoraLogger.d(
-                                TAG,
-                                "[rtc] @dataChannel.onStateChange" +
-                                    " label=$label, id=${dataChannel.id()}, state=${dataChannel.state()}",
-                            )
-                            when (dataChannel.state()) {
-                                // DataChannel がクライアント側で OPEN になったタイミングで通知する。
-                                // これにより onDataChannelOpen は「DataChannel オブジェクトが作成された時」ではなく
-                                // 「クライアント側で DataChannel が実際に利用可能になった時」の通知となる。
-                                DataChannel.State.OPEN -> {
-                                    listener?.onDataChannelOpen(dataChannel.label(), dataChannel)
-                                }
-                                DataChannel.State.CLOSED -> {
-                                    listener?.onDataChannelClosed(dataChannel.label(), dataChannel)
-                                }
-                                else -> Unit
-                            }
-                        }
-
-                        override fun onMessage(buffer: DataChannel.Buffer) {
-                            SoraLogger.d(
-                                TAG,
-                                "[rtc] @dataChannel.onMessage" +
-                                    " label=$label, state=${dataChannel.state()}, binary=${buffer.binary}",
-                            )
-                            listener?.onDataChannelMessage(dataChannel.label(), dataChannel, buffer)
-                        }
-                    }
-
-                // onDataChannel() と closeInternal() が並行して呼ばれる場合に備えて、
-                // Observer の登録と receivedDataChannels への追加を同じロックで直列化する。
-                // closeInternal() が先に closing を立てていた場合は null を返し、
-                // この関数の呼び出し元で DataChannel を解放する。
-                val isOpen =
-                    synchronized(dataChannelLock) {
-                        if (closing) {
-                            null
-                        } else {
-                            dataChannel.registerObserver(observer)
-                            receivedDataChannels += dataChannel
-                            dataChannel.state() == DataChannel.State.OPEN
-                        }
-                    }
-
-                if (isOpen == null) {
-                    // closing 後に受け取った DataChannel も PeerConnection.dispose() だけでは
-                    // 解放されないため、ここで明示的に解放する。
-                    dataChannel.dispose()
-                    return
-                }
-
-                // NOTE: DataChannel の OPEN は onStateChange で検知する。
-                //       libwebrtc の DataChannel.RegisterObserver は登録時に現在の state を
-                //       onStateChange で即時通知するため、登録時点で既に OPEN の場合も
-                //       onDataChannelOpen が通知される。
-                //       ただし、実装依存の挙動であるため、登録時点の state も確認する。
-                if (isOpen) {
-                    listener?.onDataChannelOpen(dataChannel.label(), dataChannel)
-                }
+                handleIncomingDataChannel(dataChannel)
             }
 
             override fun onIceConnectionChange(state: PeerConnection.IceConnectionState?) {
@@ -776,6 +697,91 @@ class PeerChannelImpl(
                 SoraLogger.d(TAG, "[rtc] @onRenegotiationNeeded")
             }
         }
+
+    // PeerConnection.Observer.onDataChannel から受け取った DataChannel を登録する。
+    // 登録と回収の各分岐をテストから直接検証できるように internal にしている。
+    internal fun handleIncomingDataChannel(dataChannel: DataChannel) {
+        SoraLogger.d(
+            TAG,
+            "[rtc] @onDataChannel label=${dataChannel.label()}, id=${dataChannel.id()}" +
+                " state=${dataChannel.state()}, bufferedAmount=${dataChannel.bufferedAmount()}",
+        )
+
+        val observer =
+            object : DataChannel.Observer {
+                val label = dataChannel.label()
+
+                override fun onBufferedAmountChange(previouAmount: Long) {
+                    SoraLogger.d(
+                        TAG,
+                        "[rtc] @dataChannel.onBufferedAmountChange" +
+                            " label=$label, id=${dataChannel.id()}" +
+                            " state=${dataChannel.state()}, bufferedAmount=${dataChannel.bufferedAmount()}," +
+                            " previousAmount=$previouAmount)",
+                    )
+                }
+
+                override fun onStateChange() {
+                    SoraLogger.d(
+                        TAG,
+                        "[rtc] @dataChannel.onStateChange" +
+                            " label=$label, id=${dataChannel.id()}, state=${dataChannel.state()}",
+                    )
+                    when (dataChannel.state()) {
+                        // DataChannel がクライアント側で OPEN になったタイミングで通知する。
+                        // これにより onDataChannelOpen は「DataChannel オブジェクトが作成された時」ではなく
+                        // 「クライアント側で DataChannel が実際に利用可能になった時」の通知となる。
+                        DataChannel.State.OPEN -> {
+                            listener?.onDataChannelOpen(dataChannel.label(), dataChannel)
+                        }
+                        DataChannel.State.CLOSED -> {
+                            listener?.onDataChannelClosed(dataChannel.label(), dataChannel)
+                        }
+                        else -> Unit
+                    }
+                }
+
+                override fun onMessage(buffer: DataChannel.Buffer) {
+                    SoraLogger.d(
+                        TAG,
+                        "[rtc] @dataChannel.onMessage" +
+                            " label=$label, state=${dataChannel.state()}, binary=${buffer.binary}",
+                    )
+                    listener?.onDataChannelMessage(dataChannel.label(), dataChannel, buffer)
+                }
+            }
+
+        // onDataChannel() と closeInternal() が並行して呼ばれる場合に備えて、
+        // Observer の登録と receivedDataChannels への追加を同じロックで直列化する。
+        // closeInternal() が先に closing を立てていた場合は null を返し、
+        // この関数の呼び出し元で DataChannel を解放する。
+        val isOpen =
+            synchronized(dataChannelLock) {
+                if (closing) {
+                    null
+                } else {
+                    dataChannel.registerObserver(observer)
+                    receivedDataChannels += dataChannel
+                    dataChannel.state() == DataChannel.State.OPEN
+                }
+            }
+
+        if (isOpen == null) {
+            // closing 後に受け取った DataChannel も PeerConnection.dispose() だけでは
+            // 解放されないため、ここで明示的に解放する。
+            dataChannel.dispose()
+            return
+        }
+
+        // NOTE: DataChannel の OPEN は onStateChange で検知する。
+        //       libwebrtc の DataChannel.RegisterObserver は登録時に現在の state を
+        //       onStateChange で即時通知するため、登録時点で既に OPEN の場合も
+        //       onDataChannelOpen が通知される。
+        //       ただし、実装依存の挙動であるため、登録時点の state も確認する。
+        if (isOpen) {
+            listener?.onDataChannelOpen(dataChannel.label(), dataChannel)
+        }
+    }
 
     private fun setup(): Single<Boolean> =
         Single
@@ -1315,7 +1321,8 @@ class PeerChannelImpl(
                 },
             ).subscribeOn(Schedulers.from(executor))
 
-    private fun closeInternal(disconnectReason: SoraDisconnectReason?) {
+    // 二重呼び出しと回収の競合をテストから直接検証できるように internal にしている。
+    internal fun closeInternal(disconnectReason: SoraDisconnectReason?) {
         // onDataChannel() と closing の確認および DataChannel の回収を直列化する。
         val channelsToDispose =
             synchronized(dataChannelLock) {
