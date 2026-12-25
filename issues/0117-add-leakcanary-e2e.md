@@ -1,7 +1,7 @@
 # E2E テストに LeakCanary を導入してメモリリークを検出する
 
 - Created: 2026-12-24
-- Completed:
+- Completed: 2026-12-25
 - Branch: feature/add-leakcanary-e2e
 - Polished: 2026-12-25
 
@@ -74,6 +74,12 @@ E2E テストの終了後に LeakCanary でリーク検査を行い、Sora Andro
 - 一時テストを削除した後の `:sora-android-sdk:pixelApi35AndroidE2ETest` は 25 テスト中 15 テストが成功し、10 テストがシークレット未設定でスキップされ、失敗 0 件だった。
 - 実 E2E テストでの偽陽性の有無と 45 分のタイムアウト内の実行時間は、シークレットが未設定で実行できなかった。CI で確認する。
 
+### reopened 後の修正
+
+- CI の E2E Test で DataChannel の Observer が解放されないリークが検出されたため、`PeerChannelImpl` で受信した DataChannel を保持し、`closeInternal()` で `unregisterObserver()` / `close()` / `dispose()` を実行してから `conn?.dispose()` するようにした。
+- `onDataChannel()` と `closeInternal()` の間は `dataChannelLock` で直列化し、`closing` 後に届いた DataChannel もその場で `dispose()` するようにした。
+- CI の E2E Test (run 51714156928、job 159865072093) で 25 テストが失敗 0 で完了し、Build (run 51714156907) も成功した。E2E job の実行時間は約 2 分 51 秒で、`timeout-minutes: 45` 以内だった。
+
 ## reopened 理由
 
-CI の E2E Test (run 51709302938、job 159849376467) で、DataChannel を使用する 9 テストが `leakcanary.NoLeakAssertionFailedError` で失敗した。リークトレースは GC root が `Global variable in native code` で、`DataChannel.Observer` → `PeerChannelImpl` → `RTCComponentFactory` → `SoraMediaChannel` の経路だった。`PeerChannelImpl.connectionObserver.onDataChannel` が `DataChannel.registerObserver()` で登録した Observer を解除せず、DataChannel も `dispose()` していないため、切断後もネイティブの参照が残っている。完了条件「通常の E2E テストがリーク検出で失敗せず、CI の E2E テストが成功する」を満たしていないため reopened にし、本 issue 内で `PeerChannelImpl` の DataChannel 解放処理を修正する。
+CI の E2E Test (run 51709302938、job 159849376467) で、DataChannel を使用する 9 テストが `leakcanary.NoLeakAssertionFailedError` で失敗した。リークトレースは GC root が `Global variable in native code` で、`DataChannel.Observer` → `PeerChannelImpl` → `RTCComponentFactory` → `SoraMediaChannel` の経路だった。`PeerChannelImpl.connectionObserver.onDataChannel` が `DataChannel.registerObserver()` で登録した Observer を解除せず、DataChannel も `dispose()` していないため、切断後もネイティブの参照が残っている。完了条件「通常の E2E テストがリーク検出で失敗せず、CI の E2E テストが成功する」を満たしていないため reopened にし、本 issue 内で `PeerChannelImpl` の DataChannel 解放処理を修正した。修正後の CI (run 51714156928) で E2E Test が成功したため closed にした。
