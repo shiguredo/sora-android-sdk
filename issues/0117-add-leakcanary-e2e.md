@@ -1,7 +1,7 @@
 # E2E テストに LeakCanary を導入してメモリリークを検出する
 
 - Created: 2026-12-24
-- Completed: {YYYY-MM-DD}
+- Completed: 2026-12-25
 - Branch: feature/add-leakcanary-e2e
 - Polished: 2026-12-25
 
@@ -53,3 +53,21 @@ E2E テストの終了後に LeakCanary でリーク検査を行い、Sora Andro
 ## 関連 issue
 
 - `0116`: CI に LeakCanary を導入することを検討する。本 issue は 0116 の検証結果に基づく実装 issue である。
+
+## 解決方法
+
+### 実装
+
+- `gradle/libs.versions.toml` に `leakcanary = "2.14"` と `leakcanary-android` / `leakcanary-android-instrumentation` を追加した。
+- `sora-android-sdk/build.gradle.kts` に `androidTestImplementation(libs.leakcanary.android)` と `androidTestImplementation(libs.leakcanary.android.instrumentation)` を追加した。`debugImplementation` にはしていない。
+- `SoraE2ETestBase` に `DetectLeaksAfterTestSuccess` のルールを追加し、`createChannel()` で生成した `SoraMediaChannel` をテストインスタンスのリストで追跡するようにした。
+- `SoraE2ETestBase.tearDown()` で追跡しているすべての `SoraMediaChannel` を `disconnect()` し、`AppWatcher.objectWatcher.expectWeaklyReachable(channel, "SoraMediaChannel disconnected")` で監視対象にしてから、リストと `channel` フィールドの強い参照を手放すようにした。
+- `CHANGES.md` の `## develop` の `### misc` に追記した。
+
+### 検証
+
+- `:sora-android-sdk:compileDebugAndroidTestKotlin` と `:sora-android-sdk:ktlintCheck` が成功した。
+- GMD の `pixelApi35` で、`SoraE2ETestBase` を継承する一時テストを追加して確認した。`createChannel()` で生成して保持した `SoraMediaChannel` はテスト終了後に `NoLeakAssertionFailedError` で失敗し、リークトレースがテスト結果 XML に残った。計測値は totalDurationMillis 20560 ms、waitForRetainedDurationMillis 5115 ms、Heap dump duration 1567 ms、Analysis duration 9868 ms だった。
+- 同じ一時テストで、保持しない `SoraMediaChannel` は失敗せず、意図的に失敗させたテストは `AssertionError` のままで `NoLeakAssertionFailedError` にならなかった。一時テストは検証後に削除した。
+- 一時テストを削除した後の `:sora-android-sdk:pixelApi35AndroidE2ETest` は 25 テスト中 15 テストが成功し、10 テストがシークレット未設定でスキップされ、失敗 0 件だった。
+- 実 E2E テストでの偽陽性の有無と 45 分のタイムアウト内の実行時間は、シークレットが未設定で実行できなかった。CI で確認する。
