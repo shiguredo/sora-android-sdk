@@ -1,0 +1,51 @@
+# E2E テストに LeakCanary を導入してメモリリークを検出する
+
+- Created: 2026-12-24
+- Completed: {YYYY-MM-DD}
+- Branch: feature/add-leakcanary-e2e
+- Polished: {YYYY-MM-DD}
+
+## 目的
+
+E2E テストの終了後に LeakCanary でリーク検査を行い、Sora Android SDK のオブジェクト解放漏れを CI で検出できるようにする。issue 0116 の調査と実証で、LeakCanary 2.14 が本リポジトリのビルド環境と GMD の API 35 arm64 エミュレータで動作し、意図的に保持した `SoraMediaChannel` をテスト失敗にできることを確認済みである。
+
+## 現状
+
+- `sora-android-sdk/build.gradle.kts` の `androidTest` は JUnit 4 で実行しており、リーク検査のルールは入っていない。
+- `SoraE2ETestBase.tearDown()` は `capturer?.dispose()` と `channel?.disconnect()` を呼ぶ。切断したチャンネルを LeakCanary の監視対象にはしていない。
+- テストが生成する `SoraMediaChannel` はすべて `SoraE2ETestBase.createChannel()` 経由である。テストメソッド内のローカル変数で生成したチャンネルも含まれる。
+- `SoraE2ETestBase.tearDown()` はテストごとに `channel` フィールドだけを切断して null にする。テスト内で生成した別のチャンネルは各テストの `finally` で切断される。
+- `PeerChannel.disconnect()` は `executor.execute` で `closeInternal` を非同期に実行する。
+- `CameraVideoFitConversionTest` は `SoraE2ETestBase` を継承せず、`PeerConnectionFactory` と `VideoSource` を使って画素変換を検証する。Sora の接続ライフサイクルは扱わない。
+
+## 設計方針
+
+- `gradle/libs.versions.toml` に `leakcanary = "2.14"` と `leakcanary-android` / `leakcanary-android-instrumentation` を追加する。
+- `sora-android-sdk/build.gradle.kts` の `dependencies` に `androidTestImplementation(libs.leakcanary.android)` と `androidTestImplementation(libs.leakcanary.android.instrumentation)` を追加する。issue 0116 の実証でこの配置で動作した。`debugImplementation` にはしない (SDK の debug variant を利用するアプリへ依存を伝播させない)。
+- `SoraE2ETestBase` に `@get:Rule val leakCanaryRule = DetectLeaksAfterTestSuccess()` を追加する。`@After` の `tearDown()` もルールの内側で実行される。
+- `createChannel()` で生成した `SoraMediaChannel` をテストインスタンスのリストに追加して追跡し、`tearDown()` で次を行う。
+  - 現在の `capturer?.dispose()` と `channel?.disconnect()` の後に、追跡している全チャンネルを `disconnect()` する (切断済みなら `closing` ガードで何もしない)。
+  - 追跡している全チャンネルを `AppWatcher.objectWatcher.expectWeaklyReachable(channel, "SoraMediaChannel disconnected")` で監視対象にする。
+  - リストと `channel` フィールドの強い参照を null にしてから `tearDown()` を抜ける。
+- `PeerChannel.closeInternal()` の完了は待たない。issue 0116 の実証は接続を伴わないチャンネルでの確認であり、`connect()` 後の非同期解放中のオブジェクトを検査した場合の挙動は未確認である。実 E2E テストでリークと誤検出する場合は、別 issue で `SoraMediaChannel` / `PeerChannel` に完了を待つ仕組みを追加する。
+- `CameraVideoFitConversionTest` は今回の検査対象にしない。Sora の接続ライフサイクルを扱わないためである。
+- `.github/workflows/e2e-test.yml` は変更しない。issue 0116 の実証で、`NoLeakAssertionFailedError` とリークトレースは既存の `TEST-pixelApi35-_sora-android-sdk-.xml` に含まれ、`Upload E2E diagnostics` が保存対象にしているレポートと `TEST-*.xml` から参照できた。
+- `CHANGES.md` の `## develop` の `### misc` に、E2E テストで LeakCanary によるメモリリーク検出を有効にする旨を追記する。
+
+## 完了条件
+
+- `SoraE2ETestBase` を継承する E2E テストで `DetectLeaksAfterTestSuccess` のルールが有効になり、リーク検出時にテストが `NoLeakAssertionFailedError` で失敗すること。
+- 通常の E2E テストがリーク検出で失敗せず、CI の E2E テストが成功し、実行時間が `timeout-minutes: 45` 以内に収まること。
+- テストが失敗した場合はリーク検査を実行せず、元の失敗が維持されること。
+- `CHANGES.md` に追記されていること。
+
+## 変更対象ファイル
+
+- `gradle/libs.versions.toml`
+- `sora-android-sdk/build.gradle.kts`
+- `sora-android-sdk/src/androidTest/kotlin/jp/shiguredo/sora/sdk/SoraE2ETestBase.kt`
+- `CHANGES.md`
+
+## 関連 issue
+
+- `0116`: CI に LeakCanary を導入することを検討する。本 issue は 0116 の検証結果に基づく実装 issue である。
