@@ -15,6 +15,8 @@ import org.junit.After
 import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Rule
+import org.junit.rules.RuleChain
+import org.junit.rules.TestRule
 import org.webrtc.MediaStreamTrack
 import java.nio.ByteBuffer
 
@@ -27,8 +29,13 @@ abstract class SoraE2ETestBase {
     }
 
     // E2E テストの終了後に、createChannel() で生成したチャンネルの解放を検査する。
+    // テスト途中で assumeTrue により skip された場合も、tearDown() が登録した
+    // 監視対象を LeakCheckOnAssumptionRule で検査する。
     @get:Rule
-    val leakCanaryRule = DetectLeaksAfterTestSuccess()
+    val leakCanaryRule: TestRule =
+        RuleChain
+            .outerRule(DetectLeaksAfterTestSuccess())
+            .around(LeakCheckOnAssumptionRule())
 
     // tearDown() で切断してリーク検査の対象にするため、createChannel() で生成した
     // チャンネルをテストインスタンスで保持する。

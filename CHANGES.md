@@ -61,6 +61,7 @@
   - @t-miya
 - [ADD] E2E テストで LeakCanary によるメモリリーク検出を有効にする
   - `SoraE2ETestBase` に `DetectLeaksAfterTestSuccess` のルールを追加し、テスト終了後に `createChannel()` で生成した `SoraMediaChannel` のリークを検査する
+  - テスト途中で `assumeTrue` により skip された場合も、`tearDown()` で監視対象にしたチャンネルを検査する
   - `androidTestImplementation` に `leakcanary-android` と `leakcanary-android-instrumentation` 2.14 を追加する
   - @t-miya
 - [UPDATE] E2E 失敗時にクラッシュ調査用の logcat とテストレポートを保存する
