@@ -48,6 +48,9 @@
   - 切断開始後に OPEN になった DataChannel については、`onDataChannelOpened` と `onDataChannel` を通知しないようにする
   - 最後のメッセージング用 DataChannel の `onDataChannelOpened` 通知中でも `sendDataChannelMessage` が成功するようになる
   - @t-miya
+- [FIX] DataChannel の Observer が解放されず、接続の切断後に `SoraMediaChannel` がメモリリークする問題を修正する
+  - `PeerChannelImpl` で受信した DataChannel を保持し、切断時に `unregisterObserver()` / `close()` / `dispose()` を呼ぶようにする
+  - @t-miya
 
 ### misc
 
