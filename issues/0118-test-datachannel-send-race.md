@@ -1,0 +1,39 @@
+# DataChannel の送信競合経路をテストする
+
+- Created: 2026-12-25
+- Completed: {YYYY-MM-DD}
+- Branch: feature/fix-datachannel-send-race-tests
+- Polished: {YYYY-MM-DD}
+
+## 目的
+
+切断と並行する DataChannel 送信で dispose 済みのチャネルに触れても、未処理の例外を出さずに既存のエラー値またはスキップへ変換する防衛処理を、テストで固定する。
+
+## 現状
+
+- `PeerChannelImplTest` の送信テストは `DataChannel(0L)` を `sendReAnswer()` / `sendDisconnect()` / `sendStats()` に渡すが、各メソッドは `labelOrNull()` が null を返した時点で終了する。`sendOrNull()` には到達しない。
+- `SoraMediaChannelDataChannelStateTest` の `sendDataChannelMessage()` と `rpc()` のテストも、`stateOrNull()` が OPEN でないため送信前に終了する。事前の状態確認後に切断された場合の `sendOrNull()` の戻り値 `null` や、その後のエラー分類は検証されていない。
+- `DataChannelSafety.kt` の `sendOrNull()` が `IllegalStateException` を捕捉して null を返す経路と、`SoraMediaChannel.rpc()` の `DATA_CHANNEL_CLOSED` / `SEND_FAILED` の分岐、`sendDataChannelMessage()` の `INVALID_STATE` の分岐は一度も実行されていない。`sendOrNull()` の catch を削除しても現在のテストは通る。
+- `PeerChannelImpl.sendStats()` の失敗ログは `sendOrNull()` が null を返した場合だけ出力され、送信結果が false の場合は失敗として記録されない。
+- `DataChannelSafety.kt` のコメントは非同期コールバックも保護するように読めるが、このファイルのヘルパーは送信経路でしか使われていない。`SoraMediaChannelDataChannelStateTest` のクラスコメントも「state() は検証しない」と書いているが、dispose 済みの `state()` が投げる例外は `stateOrNull()` 経由で検証している。
+
+## 設計方針
+
+- 実 libwebrtc の DataChannel を直接 dispose した後に `sendOrNull()` を呼び、`IllegalStateException` を捕捉して null になることを確認する。
+- 事前チェック通過後に DataChannel が dispose される競合を決定的に再現し、少なくとも次の分岐を固定する。
+  - `sendOrNull()` が null: `sendDataChannelMessage()` は `INVALID_STATE`、`rpc()` は `DATA_CHANNEL_CLOSED`、内部送信はスキップする。
+  - `sendOrNull()` が false かつ状態が OPEN: `rpc()` は `SEND_FAILED`、`sendDataChannelMessage()` は `SEND_FAILED` とする。
+  - `sendOrNull()` が false かつ状態が OPEN でない: 切断済みとして扱う。
+- 競合を再現するために内部の分類処理をテスト境界として切り出す場合は、公開 API を増やさず、production の実際の戻り値分類と同じ関数を使う。
+- `sendStats()` の失敗ログの条件を他の送信メソッドと揃え、`sendOrNull()` の null と false を両方失敗として残す。コメントの実際の保護範囲も合わせて修正する。
+
+## 完了条件
+
+- `sendOrNull()` の null 復帰と、事前チェック後の dispose 競合を検証するテストが追加されている。
+- テストを実行すると、`sendOrNull()` の catch を削除した場合、または null / false の分岐を誤った場合に失敗する。
+- `sendDataChannelMessage()`、`rpc()`、`sendReAnswer()`、`sendStats()`、`sendDisconnect()` の変更されたエラー分類がテストで確認されている。
+- `sendStats()` の false 戻り値も失敗ログに記録され、関連するコメントが実装と一致している。
+
+## 関連 issue
+
+- `0117`: 切断と並行する DataChannel 送信の防衛処理を追加した元の issue。
