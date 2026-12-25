@@ -454,6 +454,14 @@ class PeerChannelImpl(
     // トラック ID → ストリーム ID のマッピング
     private val trackToStreamId = ConcurrentHashMap<String, String>()
 
+    // onDataChannel() で受け取った DataChannel を保持する。
+    // DataChannel は PeerConnection.dispose() では解放されず、registerObserver() した
+    // Observer も解放されないため、closeInternal() で明示的に解放する。
+    private val receivedDataChannels = mutableListOf<DataChannel>()
+
+    // onDataChannel() と closeInternal() の間で DataChannel の登録と解放を直列化する。
+    private val dataChannelLock = Any()
+
     // offer.data_channels の {label:..., compress:...} から compress が true の label リストを作る
     private var compressLabels: List<String> = emptyList()
 
@@ -606,7 +614,7 @@ class PeerChannelImpl(
                         " state=${dataChannel.state()}, bufferedAmount=${dataChannel.bufferedAmount()}",
                 )
 
-                dataChannel.registerObserver(
+                val observer =
                     object : DataChannel.Observer {
                         val label = dataChannel.label()
 
@@ -648,15 +656,36 @@ class PeerChannelImpl(
                             )
                             listener?.onDataChannelMessage(dataChannel.label(), dataChannel, buffer)
                         }
-                    },
-                )
+                    }
+
+                // onDataChannel() と closeInternal() が並行して呼ばれる場合に備えて、
+                // Observer の登録と receivedDataChannels への追加を同じロックで直列化する。
+                // closeInternal() が先に closing を立てていた場合は null を返し、
+                // この関数の呼び出し元で DataChannel を解放する。
+                val isOpen =
+                    synchronized(dataChannelLock) {
+                        if (closing) {
+                            null
+                        } else {
+                            dataChannel.registerObserver(observer)
+                            receivedDataChannels += dataChannel
+                            dataChannel.state() == DataChannel.State.OPEN
+                        }
+                    }
+
+                if (isOpen == null) {
+                    // closing 後に受け取った DataChannel も PeerConnection.dispose() だけでは
+                    // 解放されないため、ここで明示的に解放する。
+                    dataChannel.dispose()
+                    return
+                }
 
                 // NOTE: DataChannel の OPEN は onStateChange で検知する。
                 //       libwebrtc の DataChannel.RegisterObserver は登録時に現在の state を
                 //       onStateChange で即時通知するため、登録時点で既に OPEN の場合も
                 //       onDataChannelOpen が通知される。
                 //       ただし、実装依存の挙動であるため、登録時点の state も確認する。
-                if (dataChannel.state() == DataChannel.State.OPEN) {
+                if (isOpen) {
                     listener?.onDataChannelOpen(dataChannel.label(), dataChannel)
                 }
             }
@@ -1270,16 +1299,29 @@ class PeerChannelImpl(
             ).subscribeOn(Schedulers.from(executor))
 
     private fun closeInternal(disconnectReason: SoraDisconnectReason?) {
-        if (closing) {
-            return
-        }
+        // onDataChannel() と closing の確認および DataChannel の回収を直列化する。
+        val channelsToDispose =
+            synchronized(dataChannelLock) {
+                if (closing) {
+                    return
+                }
+                closing = true
+                receivedDataChannels.toList().also { receivedDataChannels.clear() }
+            }
         SoraLogger.d(TAG, "disconnect")
-        closing = true
         // 切断時にマッピングをクリアする
         trackToStreamId.clear()
         listener?.onDisconnect(disconnectReason)
         listener = null
         SoraLogger.d(TAG, "dispose peer connection")
+        // DataChannel は PeerConnection.dispose() では解放されない。登録した Observer も
+        // 残るため、PeerConnection を破棄する前に unregisterObserver() で解除してから
+        // DataChannel を dispose する。
+        channelsToDispose.forEach { dataChannel ->
+            dataChannel.unregisterObserver()
+            dataChannel.close()
+            dataChannel.dispose()
+        }
         conn?.dispose()
         conn = null
         localAudioManager.dispose()

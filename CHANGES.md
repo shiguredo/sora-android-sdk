@@ -48,12 +48,19 @@
   - 切断開始後に OPEN になった DataChannel については、`onDataChannelOpened` と `onDataChannel` を通知しないようにする
   - 最後のメッセージング用 DataChannel の `onDataChannelOpened` 通知中でも `sendDataChannelMessage` が成功するようになる
   - @t-miya
+- [FIX] DataChannel の Observer が解放されず、接続の切断後に `SoraMediaChannel` がメモリリークする問題を修正する
+  - `PeerChannelImpl` で受信した DataChannel を保持し、切断時に `unregisterObserver()` / `close()` / `dispose()` を呼ぶようにする
+  - @t-miya
 
 ### misc
 
 - [ADD] リモートトラックの追加・削除通知を検証する e2e テストを追加する
   - `SoraE2ETestBase.createChannel` に `onAddRemoteTrack` / `onRemoveRemoteTrack` のコールバックを追加する
   - sendonly（映像のみ）+ recvonly（映像のみ）の 2 チャネル構成で、受信側が送信側の `connectionId` と一致する `streamId` で追加通知を 1 回受け取り、送信側の切断で同じ trackId / streamId の削除通知を 1 回受け取ることを検証する
+  - @t-miya
+- [ADD] E2E テストで LeakCanary によるメモリリーク検出を有効にする
+  - `SoraE2ETestBase` に `DetectLeaksAfterTestSuccess` のルールを追加し、テスト終了後に `createChannel()` で生成した `SoraMediaChannel` のリークを検査する
+  - `androidTestImplementation` に `leakcanary-android` と `leakcanary-android-instrumentation` 2.14 を追加する
   - @t-miya
 - [UPDATE] E2E 失敗時にクラッシュ調査用の logcat とテストレポートを保存する
   - `Run E2E tests with logcat` を、デバイスの出現待ちと再起動を含む logcat 取得ループに変更する
