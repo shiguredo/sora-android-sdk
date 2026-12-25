@@ -1,7 +1,7 @@
 # CI に LeakCanary を導入することを検討する
 
 - Created: 2026-12-24
-- Completed: {YYYY-MM-DD}
+- Completed: 2026-12-24
 - Branch: feature/investigate-leakcanary-ci
 - Polished: 2026-12-24
 
@@ -65,6 +65,31 @@ CI で実機またはエミュレータのテストを実行している `.githu
 - 検証用に意図的に `SoraMediaChannel` を保持した一時テストで `assertNoLeaks()` が失敗し、`NoLeakAssertionFailedError` とリークトレースがテストレポートに残ること。検証後は一時テストを削除し、通常の E2E テストが失敗しないことを確認する。
 - 検証用に意図的に失敗する一時テストで、`DetectLeaksAfterTestSuccess` がリーク検査を行わず、元の失敗が維持されること。検証後は一時テストを削除する。
 
+## 検証結果
+
+2026-12-24 に macOS arm64 上で、JDK 25 (Homebrew 25.0.1)、Gradle 9.5.0、AGP 9.2.1、Kotlin 2.2.10、compileSdk 36 の環境で一時変更を使って実証した。E2E 用のシークレット (`TEST_SORA_SIGNALING_URL` / `TEST_SECRET_KEY` / `TEST_CHANNEL_ID_PREFIX` / `TEST_CHANNEL_ID_SUFFIX`) が未設定だったため、Sora へ接続する E2E テスト 10 件はすべて `assumeTrue` でスキップされた。以下の GMD の結果は `pixelApi35` (Pixel 7 / API 35 / `google_apis` / arm64-v8a) で取得した。
+
+### ビルドと依存解決
+
+- `leakcanary = "2.14"`、`leakcanary-android`、`leakcanary-android-instrumentation` を一時追加し、`:sora-android-sdk:compileDebugAndroidTestKotlin` が成功した。
+- `debugAndroidTestRuntimeClasspath` では `leakcanary-android-instrumentation:2.14` が依存する `androidx.test:runner:1.4.0` が本リポジトリの `1.6.2` に解決された。
+- `leakcanary-android` は `debugImplementation` と `androidTestImplementation` の両方で GMD テストが動作した。`androidTestImplementation` に限定すると SDK の debug variant を利用するアプリへ依存が伝播しないため、実装ではこちらを採用する。
+
+### GMD でのリーク検出
+
+一時テスト `LeakCanaryProbeTest` を追加し、`-Pandroid.testInstrumentationRunnerArguments.class=jp.shiguredo.sora.sdk.LeakCanaryProbeTest` で 4 テストだけを実行した。
+
+- `SoraMediaChannel` を static なリストに保持して `AppWatcher.objectWatcher.expectWeaklyReachable()` で監視したテストは、テスト成功後に `DetectLeaksAfterTestSuccess` が `leakcanary.NoLeakAssertionFailedError` を送出し、失敗した。ヒープ解析結果には `LeakCanaryProbeTest.retainedChannels` から `SoraMediaChannel` への経路が `1 APPLICATION LEAKS` として出力された。
+  - `androidTestImplementation` 構成の計測値: `totalDurationMillis` 23170 ms、`waitForRetainedDurationMillis` 5121 ms、`Heap dump duration` 1388 ms、`Analysis duration` 11819 ms。
+  - `debugImplementation` 構成でも同じ結果で、計測値は 26021 ms、5117 ms、2121 ms、15208 ms だった。
+- 監視した `SoraMediaChannel` の参照をテスト内で手放したテストは失敗しなかった。`assertNoLeaks()` の所要時間は 216 ms (`debugImplementation` 構成では 158 ms) で、ログに `No watched objects after triggering an explicit GC.` が出た。
+- 監視対象を登録しないテストは失敗せず、テスト全体の時間は 0.008 秒 (同 0.007 秒) だった。
+- 意図的に監視対象を残して `AssertionError` を投げたテストは、`java.lang.AssertionError: 意図的なテスト失敗` のままで失敗し、`NoLeakAssertionFailedError` は出なかった。テスト失敗時にリーク検査は実行されなかった。
+- 一時テストを削除し、LeakCanary の依存だけを残した状態で `:sora-android-sdk:pixelApi35AndroidE2ETest` を実行すると、25 テスト中 15 テスト (`CameraVideoFitConversionTest`) が成功し、10 テストがシークレット未設定でスキップされ、失敗は 0 件だった。
+- リーク検出時の `NoLeakAssertionFailedError` とリークトレースは、既存の `TEST-pixelApi35-_sora-android-sdk-.xml` の failure に含まれた。`.github/workflows/e2e-test.yml` の `Upload E2E diagnostics` が保存するレポートと `TEST-*.xml` から参照できるため、workflow の変更は不要と判断した。
+- 実 E2E テストでチャンネルが解放されること、リーク検査を含めた実行時間が 45 分のタイムアウトに収まることは、シークレットがなく実行できなかった。実装後に CI で確認する。
+- 検証用の一時変更 (依存の追加と `LeakCanaryProbeTest`) はすべて元に戻した。
+
 ## 完了条件
 
 - CI (E2E テスト) に LeakCanary を導入するかどうか、導入する場合の依存関係・検査対象・監視方法・切断待ちの扱いを決定していること。
@@ -87,3 +112,14 @@ CI で実機またはエミュレータのテストを実行している `.githu
 ## 関連 issue
 
 - `0040`: 複数の `PeerConnectionFactory` を同時に利用した場合のスレッド・メモリ挙動を調査する pending issue。本 issue はテスト基盤に LeakCanary を導入するものであり、個別のリーク調査とは目的が異なる。
+- `0117`: E2E テストに LeakCanary を導入してメモリリークを検出する。本 issue の検証結果に基づく実装 issue。
+
+## 解決方法
+
+調査と実証の結果、E2E テストに LeakCanary 2.14 を導入する。実装は issue 0117 で行う。
+
+- 依存は `androidTestImplementation` に `leakcanary-android` と `leakcanary-android-instrumentation` を追加する。`androidTestImplementation` に限定しても GMD で動作することを確認済みであり、SDK の debug variant へ依存を伝播させない。
+- `SoraE2ETestBase` に `DetectLeaksAfterTestSuccess` のルールを追加し、`createChannel()` で生成したチャンネルを `tearDown()` で監視対象にする。テストメソッド内のローカル変数で生成したチャンネルも追跡する。
+- `CameraVideoFitConversionTest` は今回の検査対象にしない。
+- `PeerChannel.disconnect()` は非同期だが、LeakCanary の待機中に解放されることを前提にし、初回実装では SDK 本体に変更を加えない。実 E2E で誤検出が出た場合に別 issue で完了通知を検討する。
+- `CHANGES.md` を含む変更対象ファイルと実装内容は issue 0117 に記載する。
