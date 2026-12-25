@@ -9,13 +9,20 @@
 
 切断通知の利用者コールバックが例外を投げても、PeerChannel が保持する DataChannel、PeerConnection、PeerConnectionFactory、Executor を確実に解放する。
 
-## 現状
+## 現状（着手時）
 
 - `PeerChannelImpl.closeInternal()` は `closing = true` と `receivedDataChannels` の回収をした後、DataChannel の解放ループより前に `listener?.onDisconnect(disconnectReason)` を呼ぶ。
 - `SoraMediaChannel` の `peerListener.onDisconnect()` は `internalDisconnect()` を呼び、そこから利用者の `Listener.onClose` まで同期的に到達する。利用者の `onClose` が例外を投げると、例外は `closeInternal()` に伝播する。
 - `closeInternal()` に `try` / `finally` がないため、例外時は回収済みの DataChannel の `unregisterObserver()` / `close()` / `dispose()`、`conn?.dispose()`、ローカルマネージャ、Factory、Executor の解放がすべて省略される。`closing` は既に true で回収リストも消えているため、後から再試行できない。
 - この呼び出し順序は以前から存在するが、DataChannel の解放処理が `onDisconnect()` の後に追加されたため、利用者コールバックの例外で今回のリーク修正も成立しなくなる。
 - `dataChannelLock` は closing 判定、受信登録、一覧への追加、回収対象の取り出しまでしか保護しておらず、実際の `unregisterObserver()` / `close()` / `dispose()` はロック外である。`handleIncomingDataChannel()` について「呼び出し元で DataChannel を解放する」と書いたコメントも、実際の解放処理が同じ関数内にある実装と食い違っている。
+
+## 0117 の磨き上げでの対応状況
+
+- `closeInternal()` の `onDisconnect()` を `try` / `finally` で囲み、例外時も `disposeResources()` で DataChannel、`conn`、ローカルマネージャ、factory、executor を解放するようにした。
+- DataChannel ごとの `unregisterObserver()` / `close()` / `dispose()` は個別に例外を捕捉して後続へ進むようにした。
+- `onDisconnect` が例外を投げるテストで DataChannel の解放、例外の伝播、`onDisconnect` 回数、executor の終了を確認した。
+- 残り: 実 `PeerConnection` を接続した状態で `onDisconnect` に例外を投げさせ、`conn` / factory / ローカルマネージャの解放まで確認するテスト。完了までは open のままにする。
 
 ## 設計方針
 
