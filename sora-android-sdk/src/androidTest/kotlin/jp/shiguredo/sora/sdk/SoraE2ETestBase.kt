@@ -91,23 +91,41 @@ abstract class SoraE2ETestBase {
         // capturer.dispose() はキャプチャ中なら stopCapture() を呼んで停止通知と
         // handler.removeCallbacks を行う。channel.disconnect() 内部で
         // SurfaceTextureHelper.dispose() が呼ばれるため、capturer を先に dispose する。
-        capturer?.dispose()
+        val failures = mutableListOf<Throwable>()
+        try {
+            capturer?.dispose()
+        } catch (t: Throwable) {
+            failures += t
+        }
         capturer = null
-        // disconnect() が二重呼び出しされても安全（内部で AtomicBoolean によりガードされる）
-        channel?.disconnect()
         channel = null
 
-        // createChannel() で生成したすべてのチャンネルを切断してから LeakCanary に監視させる。
-        // disconnect() は closing ガードで二重呼び出ししても何もしないため、各テストの
-        // finally で切断済みのチャンネルもそのまま渡す。
+        // createChannel() で生成したすべてのチャンネルの切断を開始してから LeakCanary に監視させる。
+        // disconnect() は非同期で切断を予約する。closeInternal() の closing ガードがあるため、
+        // 各テストの finally で既に切断済みのチャンネルもそのまま渡してよい。
+        // 1 つのチャンネルの失敗で残りの切断と監視登録が止まらないよう、個別に記録する。
         val channelsToWatch = createdChannels.toList()
         createdChannels.clear()
-        channelsToWatch.forEach { it.disconnect() }
-        channelsToWatch.forEach {
-            AppWatcher.objectWatcher.expectWeaklyReachable(
-                it,
-                "SoraMediaChannel disconnected",
-            )
+        for (channelToWatch in channelsToWatch) {
+            try {
+                channelToWatch.disconnect()
+            } catch (t: Throwable) {
+                failures += t
+            }
+        }
+        for (channelToWatch in channelsToWatch) {
+            try {
+                AppWatcher.objectWatcher.expectWeaklyReachable(
+                    channelToWatch,
+                    "切断後の SoraMediaChannel",
+                )
+            } catch (t: Throwable) {
+                failures += t
+            }
+        }
+        failures.firstOrNull()?.let { first ->
+            failures.drop(1).forEach { first.addSuppressed(it) }
+            throw first
         }
         Log.d(tag, "tearDown: 完了")
     }

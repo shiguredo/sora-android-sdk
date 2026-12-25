@@ -11,7 +11,7 @@ import org.junit.runners.model.Statement
  * LeakCanary の監視対象を検査する Rule.
  *
  * [leakcanary.DetectLeaksAfterTestSuccess] の内側で使うこと.
- * 外側の Rule がテスト成功時のリーク検査と、例外発生時の watcher の清理を担当するため,
+ * 外側の Rule がテスト成功時のリーク検査と、例外発生時の監視対象のクリアを担当するため,
  * この Rule は assumption による skip 時の検査だけを追加する.
  */
 internal class LeakCheckOnAssumptionRule : TestRule {
