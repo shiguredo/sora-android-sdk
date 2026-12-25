@@ -3,11 +3,13 @@
 - Created: 2026-12-24
 - Completed: {YYYY-MM-DD}
 - Branch: feature/add-leakcanary-e2e
-- Polished: {YYYY-MM-DD}
+- Polished: 2026-12-25
 
 ## 目的
 
-E2E テストの終了後に LeakCanary でリーク検査を行い、Sora Android SDK のオブジェクト解放漏れを CI で検出できるようにする。issue 0116 の調査と実証で、LeakCanary 2.14 が本リポジトリのビルド環境と GMD の API 35 arm64 エミュレータで動作し、意図的に保持した `SoraMediaChannel` をテスト失敗にできることを確認済みである。
+E2E テストの終了後に LeakCanary でリーク検査を行い、Sora Android SDK が生成する `SoraMediaChannel` の解放漏れを CI で検出できるようにする。issue 0116 の調査と実証で、LeakCanary 2.14 が本リポジトリのビルド環境と GMD の API 35 arm64 エミュレータで動作し、意図的に保持した `SoraMediaChannel` をテスト失敗にできることを確認済みである。
+
+今回の監視対象は `SoraE2ETestBase.createChannel()` で生成した `SoraMediaChannel` のみとする。`PeerChannel`、`PeerConnectionFactory`、`VideoSource` などの解放漏れは対象外である。
 
 ## 現状
 
@@ -27,15 +29,15 @@ E2E テストの終了後に LeakCanary でリーク検査を行い、Sora Andro
   - 現在の `capturer?.dispose()` と `channel?.disconnect()` の後に、追跡している全チャンネルを `disconnect()` する (切断済みなら `closing` ガードで何もしない)。
   - 追跡している全チャンネルを `AppWatcher.objectWatcher.expectWeaklyReachable(channel, "SoraMediaChannel disconnected")` で監視対象にする。
   - リストと `channel` フィールドの強い参照を null にしてから `tearDown()` を抜ける。
-- `PeerChannel.closeInternal()` の完了は待たない。issue 0116 の実証は接続を伴わないチャンネルでの確認であり、`connect()` 後の非同期解放中のオブジェクトを検査した場合の挙動は未確認である。実 E2E テストでリークと誤検出する場合は、別 issue で `SoraMediaChannel` / `PeerChannel` に完了を待つ仕組みを追加する。
+- `PeerChannel.closeInternal()` の完了は待たない。issue 0116 の実証は接続を伴わないチャンネルでの確認であり、`connect()` 後の非同期解放中のオブジェクトを検査した場合の挙動は未確認である。実装後にシークレットを設定した CI の E2E テストを実行し、リーク検査が偽陽性を出さないことを確認する。偽陽性が出た場合は本 issue 内で `SoraMediaChannel` / `PeerChannel` に解放完了を待つ仕組みを追加して解消する。
 - `CameraVideoFitConversionTest` は今回の検査対象にしない。Sora の接続ライフサイクルを扱わないためである。
 - `.github/workflows/e2e-test.yml` は変更しない。issue 0116 の実証で、`NoLeakAssertionFailedError` とリークトレースは既存の `TEST-pixelApi35-_sora-android-sdk-.xml` に含まれ、`Upload E2E diagnostics` が保存対象にしているレポートと `TEST-*.xml` から参照できた。
 - `CHANGES.md` の `## develop` の `### misc` に、E2E テストで LeakCanary によるメモリリーク検出を有効にする旨を追記する。
 
 ## 完了条件
 
-- `SoraE2ETestBase` を継承する E2E テストで `DetectLeaksAfterTestSuccess` のルールが有効になり、リーク検出時にテストが `NoLeakAssertionFailedError` で失敗すること。
-- 通常の E2E テストがリーク検出で失敗せず、CI の E2E テストが成功し、実行時間が `timeout-minutes: 45` 以内に収まること。
+- `SoraE2ETestBase` を継承する E2E テストで `DetectLeaksAfterTestSuccess` のルールが有効になり、`createChannel()` 経由の `SoraMediaChannel` のリーク検出時にテストが `NoLeakAssertionFailedError` で失敗すること。
+- 実装後にシークレットを設定した CI の E2E テストを実行し、リーク検査が偽陽性を出さず、通常の E2E テストが成功して実行時間が `timeout-minutes: 45` 以内に収まること。
 - テストが失敗した場合はリーク検査を実行せず、元の失敗が維持されること。
 - `CHANGES.md` に追記されていること。
 
@@ -45,6 +47,8 @@ E2E テストの終了後に LeakCanary でリーク検査を行い、Sora Andro
 - `sora-android-sdk/build.gradle.kts`
 - `sora-android-sdk/src/androidTest/kotlin/jp/shiguredo/sora/sdk/SoraE2ETestBase.kt`
 - `CHANGES.md`
+- `sora-android-sdk/src/main/kotlin/jp/shiguredo/sora/sdk/channel/SoraMediaChannel.kt` (偽陽性が出た場合に解放完了を待つ仕組みを追加する)
+- `sora-android-sdk/src/main/kotlin/jp/shiguredo/sora/sdk/channel/rtc/PeerChannel.kt` (同上)
 
 ## 関連 issue
 
