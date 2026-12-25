@@ -50,6 +50,7 @@
   - @t-miya
 - [FIX] DataChannel の Observer が解放されず、接続の切断後に `SoraMediaChannel` がメモリリークする問題を修正する
   - `PeerChannelImpl` で受信した DataChannel を保持し、切断時に `unregisterObserver()` / `close()` / `dispose()` を呼ぶようにする
+  - 切断と並行する DataChannel の送信で、dispose 済みの DataChannel に触れた場合も既存のエラー値またはスキップとして扱う
   - @t-miya
 
 ### misc

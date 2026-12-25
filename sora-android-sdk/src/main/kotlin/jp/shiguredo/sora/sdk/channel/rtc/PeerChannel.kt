@@ -1099,16 +1099,21 @@ class PeerChannelImpl(
         dataChannel: DataChannel,
         description: String,
     ) {
+        val label = dataChannel.labelOrNull()
+        if (label == null) {
+            SoraLogger.w(TAG, "peer: sendReAnswer skipped because DataChannel is disposed")
+            return
+        }
         val reAnswerMessage = MessageConverter.buildReAnswerMessage(description)
-        val sent = dataChannel.send(stringToDataChannelBuffer(dataChannel.label(), reAnswerMessage))
-        if (sent) {
+        val sent = dataChannel.sendOrNull(stringToDataChannelBuffer(label, reAnswerMessage))
+        if (sent == true) {
             listener?.onDataChannelSignalingMessageSent(
-                dataChannel.label(),
+                label,
                 reAnswerMessage,
                 "re-answer",
             )
         } else {
-            SoraLogger.w(TAG, "peer: sendReAnswer failed, label=${dataChannel.label()}, message_size=${reAnswerMessage.length}")
+            SoraLogger.w(TAG, "peer: sendReAnswer failed, label=$label, message_size=${reAnswerMessage.length}")
         }
     }
 
@@ -1116,27 +1121,39 @@ class PeerChannelImpl(
         dataChannel: DataChannel,
         report: RTCStatsReport,
     ) {
+        val label = dataChannel.labelOrNull()
+        if (label == null) {
+            SoraLogger.w(TAG, "peer: sendStats skipped because DataChannel is disposed")
+            return
+        }
         val statsMessage = MessageConverter.buildStatsMessage(report)
-        SoraLogger.d(TAG, "peer: sendStats, label=${dataChannel.label()}, message_size=${statsMessage.length}")
-        dataChannel.send(stringToDataChannelBuffer(dataChannel.label(), statsMessage))
+        SoraLogger.d(TAG, "peer: sendStats, label=$label, message_size=${statsMessage.length}")
+        if (dataChannel.sendOrNull(stringToDataChannelBuffer(label, statsMessage)) == null) {
+            SoraLogger.w(TAG, "peer: sendStats failed, label=$label, message_size=${statsMessage.length}")
+        }
     }
 
     override fun sendDisconnect(
         dataChannel: DataChannel,
         disconnectReason: SoraDisconnectReason,
     ) {
-        SoraLogger.d(TAG, "peer: sendDisconnectMessage, label=${dataChannel.label()}")
+        val label = dataChannel.labelOrNull()
+        if (label == null) {
+            SoraLogger.w(TAG, "peer: sendDisconnect skipped because DataChannel is disposed")
+            return
+        }
+        SoraLogger.d(TAG, "peer: sendDisconnectMessage, label=$label")
         val disconnectMessage = MessageConverter.buildDisconnectMessage(disconnectReason)
         SoraLogger.d(TAG, "peer: disconnectMessage=$disconnectMessage")
-        val sent = dataChannel.send(stringToDataChannelBuffer(dataChannel.label(), disconnectMessage))
-        if (sent) {
+        val sent = dataChannel.sendOrNull(stringToDataChannelBuffer(label, disconnectMessage))
+        if (sent == true) {
             listener?.onDataChannelSignalingMessageSent(
-                dataChannel.label(),
+                label,
                 disconnectMessage,
                 "disconnect",
             )
         } else {
-            SoraLogger.w(TAG, "peer: sendDisconnect failed, label=${dataChannel.label()}, message_size=${disconnectMessage.length}")
+            SoraLogger.w(TAG, "peer: sendDisconnect failed, label=$label, message_size=${disconnectMessage.length}")
         }
     }
 

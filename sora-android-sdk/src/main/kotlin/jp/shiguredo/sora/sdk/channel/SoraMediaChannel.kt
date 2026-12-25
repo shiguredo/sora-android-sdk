@@ -24,6 +24,8 @@ import jp.shiguredo.sora.sdk.channel.rpc.SoraRpcResult
 import jp.shiguredo.sora.sdk.channel.rtc.PeerChannel
 import jp.shiguredo.sora.sdk.channel.rtc.PeerChannelImpl
 import jp.shiguredo.sora.sdk.channel.rtc.PeerNetworkConfig
+import jp.shiguredo.sora.sdk.channel.rtc.sendOrNull
+import jp.shiguredo.sora.sdk.channel.rtc.stateOrNull
 import jp.shiguredo.sora.sdk.channel.signaling.SignalingChannel
 import jp.shiguredo.sora.sdk.channel.signaling.SignalingChannelCloseEvent
 import jp.shiguredo.sora.sdk.channel.signaling.SignalingChannelImpl
@@ -2031,7 +2033,7 @@ class SoraMediaChannel
                         SoraRpcErrorReason.DATA_CHANNEL_UNAVAILABLE.message,
                     )
 
-            if (dataChannel.state() != DataChannel.State.OPEN) {
+            if (dataChannel.stateOrNull() != DataChannel.State.OPEN) {
                 throw SoraRpcException(SoraRpcErrorReason.DATA_CHANNEL_CLOSED, SoraRpcErrorReason.DATA_CHANNEL_CLOSED.message)
             }
 
@@ -2071,10 +2073,10 @@ class SoraMediaChannel
                 }
             }
 
-            val succeeded = dataChannel.send(DataChannel.Buffer(buffer, true))
-            if (!succeeded) {
+            val succeeded = dataChannel.sendOrNull(DataChannel.Buffer(buffer, true))
+            if (succeeded != true) {
                 val reason =
-                    if (dataChannel.state() != DataChannel.State.OPEN) {
+                    if (succeeded == null || dataChannel.stateOrNull() != DataChannel.State.OPEN) {
                         SoraRpcErrorReason.DATA_CHANNEL_CLOSED
                     } else {
                         SoraRpcErrorReason.SEND_FAILED
@@ -2199,17 +2201,18 @@ class SoraMediaChannel
                 return SoraMessagingError.LABEL_NOT_FOUND
             }
 
-            if (dataChannel.state() != DataChannel.State.OPEN) {
+            if (dataChannel.stateOrNull() != DataChannel.State.OPEN) {
                 return SoraMessagingError.INVALID_STATE
             }
 
-            if (peer == null) {
-                return SoraMessagingError.PEER_CHANNEL_UNAVAILABLE
-            }
-            val buffer = peer!!.zipBufferIfNeeded(label, data)
+            val currentPeer = peer ?: return SoraMessagingError.PEER_CHANNEL_UNAVAILABLE
+            val buffer = currentPeer.zipBufferIfNeeded(label, data)
 
-            val succeeded = dataChannel.send(DataChannel.Buffer(buffer, true))
-            SoraLogger.d(TAG, "state=${dataChannel.state()}  succeeded=$succeeded")
+            val succeeded = dataChannel.sendOrNull(DataChannel.Buffer(buffer, true))
+            if (succeeded == null) {
+                return SoraMessagingError.INVALID_STATE
+            }
+            SoraLogger.d(TAG, "state=${dataChannel.stateOrNull()}  succeeded=$succeeded")
             return if (succeeded) {
                 SoraMessagingError.OK
             } else {

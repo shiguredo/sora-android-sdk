@@ -3,11 +3,14 @@ package jp.shiguredo.sora.sdk.channel.rtc
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import jp.shiguredo.sora.sdk.channel.option.SoraMediaOption
+import jp.shiguredo.sora.sdk.error.SoraDisconnectReason
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.webrtc.DataChannel
+import org.webrtc.RTCStatsReport
 import java.nio.ByteBuffer
 import kotlin.test.assertFalse
 import kotlin.test.assertNotSame
@@ -64,6 +67,17 @@ class PeerChannelImplTest {
         val buffer = directBufferOf("hello")
         val result = peer.unzipBufferIfNeeded("test", buffer)
         assertFalse(result.isDirect)
+    }
+
+    @Test
+    fun `dispose 済みの DataChannel への送信操作が例外を出さないこと`() {
+        // DataChannel(0L) はネイティブポインターが 0 のインスタンスである.
+        // dispose 済みの DataChannel と同じ NativeLifecycleLock の checkNotDisposed() を通るため,
+        // 切断と並行する送信経路で未処理例外を出さないことを確認できる.
+        val dataChannel = DataChannel(0L)
+        peer.sendReAnswer(dataChannel, "v=0")
+        peer.sendDisconnect(dataChannel, SoraDisconnectReason.NO_ERROR)
+        peer.sendStats(dataChannel, RTCStatsReport(0L, emptyMap()))
     }
 
     private fun directBufferOf(s: String): ByteBuffer {

@@ -3,7 +3,13 @@ package jp.shiguredo.sora.sdk.channel
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import jp.shiguredo.sora.sdk.channel.option.SoraMediaOption
+import jp.shiguredo.sora.sdk.channel.rpc.SoraRpcErrorReason
+import jp.shiguredo.sora.sdk.channel.rpc.SoraRpcException
 import jp.shiguredo.sora.sdk.channel.rtc.PeerChannel
+import jp.shiguredo.sora.sdk.channel.rtc.PeerChannelImpl
+import jp.shiguredo.sora.sdk.channel.rtc.PeerNetworkConfig
+import jp.shiguredo.sora.sdk.error.SoraMessagingError
+import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -11,6 +17,7 @@ import org.robolectric.annotation.Config
 import org.webrtc.DataChannel
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 
 // DataChannel の状態管理を検証する.
 // onDataChannelOpen は libwebrtc の DataChannel オブザーバから呼ばれる private な実装であり、
@@ -172,6 +179,73 @@ class SoraMediaChannelDataChannelStateTest {
         assertEquals(0, (readField(channel, "openedMessagingLabels") as Set<*>).size)
         assertEquals(0, (readField(channel, "openedDataChannelLabels") as Set<*>).size)
         assertFalse(readField(channel, "onDataChannelNotified") as Boolean)
+    }
+
+    // dispose 済みの DataChannel へメッセージを送信しても例外を出さず,
+    // sendDataChannelMessage の既存のエラー値で返ること.
+    // DataChannel(0L) はネイティブポインターが 0 のインスタンスであり,
+    // dispose 済みと同じ NativeLifecycleLock の checkNotDisposed() を通る.
+    @Test
+    fun `dispose 済みの DataChannel への sendDataChannelMessage が INVALID_STATE を返すこと`() {
+        val channel = createChannel(RecordingListener())
+        writeField(channel, "onDataChannelNotified", true)
+        @Suppress("UNCHECKED_CAST")
+        val dataChannels = readField(channel, "dataChannels") as MutableMap<String, DataChannel>
+        dataChannels["#a"] = DataChannel(0L)
+
+        assertEquals(
+            SoraMessagingError.INVALID_STATE,
+            channel.sendDataChannelMessage("#a", "hello"),
+        )
+    }
+
+    // dispose 済みの DataChannel 経由で RPC を呼ぼうとしても IllegalStateException を出さず,
+    // SoraRpcException の DATA_CHANNEL_CLOSED を送出すること.
+    @Test
+    fun `dispose 済みの DataChannel への rpc が DATA_CHANNEL_CLOSED の SoraRpcException を送出すること`() {
+        val channel = createChannel(RecordingListener())
+        writeField(channel, "rpcEnabled", true)
+        writeField(channel, "peer", createPeerChannel())
+        @Suppress("UNCHECKED_CAST")
+        val dataChannels = readField(channel, "dataChannels") as MutableMap<String, DataChannel>
+        dataChannels["rpc"] = DataChannel(0L)
+
+        val exception =
+            runBlocking {
+                try {
+                    channel.rpc("test", null)
+                    null
+                } catch (e: SoraRpcException) {
+                    e
+                }
+            }
+
+        assertNotNull(exception)
+        assertEquals(SoraRpcErrorReason.DATA_CHANNEL_CLOSED, exception.reason)
+    }
+
+    // PeerChannelImpl を未接続のまま生成する.
+    // rpc() が peer の存在を確認するため, dispose 済み DataChannel のエラー経路を検証するには
+    // PeerChannelImpl が必要になる.
+    private fun createPeerChannel(): PeerChannelImpl {
+        val mediaOption =
+            SoraMediaOption().apply {
+                enableVideoDownstream(null)
+                enableAudioDownstream()
+            }
+        val networkConfig =
+            PeerNetworkConfig(
+                serverConfig = null,
+                mediaOption = mediaOption,
+                insecure = false,
+            )
+        return PeerChannelImpl(
+            appContext = appContext,
+            networkConfig = networkConfig,
+            mediaOption = mediaOption,
+            insecure = false,
+            listener = null,
+        )
     }
 
     companion object {
