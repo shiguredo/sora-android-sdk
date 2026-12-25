@@ -72,8 +72,8 @@ class PeerChannelImplTest {
     @Test
     fun `dispose 済みの DataChannel への送信操作が例外を出さないこと`() {
         // DataChannel(0L) はネイティブポインターが 0 のインスタンスである.
-        // dispose 済みの DataChannel と同じ NativeLifecycleLock の checkNotDisposed() を通るため,
-        // 切断と並行する送信経路で未処理例外を出さないことを確認できる.
+        // dispose 済みの DataChannel と同じ NativeLifecycleLock の checkNotDisposed() を通る.
+        // ここでは labelOrNull() が null を返して早期 return する経路だけを確認する.
         val dataChannel = DataChannel(0L)
         peer.sendReAnswer(dataChannel, "v=0")
         peer.sendDisconnect(dataChannel, SoraDisconnectReason.NO_ERROR)

@@ -9,15 +9,20 @@ import jp.shiguredo.sora.sdk.channel.rtc.PeerChannel
 import jp.shiguredo.sora.sdk.channel.rtc.PeerChannelImpl
 import jp.shiguredo.sora.sdk.channel.rtc.PeerNetworkConfig
 import jp.shiguredo.sora.sdk.error.SoraMessagingError
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.webrtc.DataChannel
+import java.nio.ByteBuffer
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
 
 // DataChannel の状態管理を検証する.
 // onDataChannelOpen は libwebrtc の DataChannel オブザーバから呼ばれる private な実装であり、
@@ -25,9 +30,9 @@ import kotlin.test.assertNotNull
 // ただし org.webrtc.DataChannel にはネイティブポインターを受け取る public なコンストラクターがあり、
 // JNI に触れずにインスタンスを生成できるため、Robolectric 上で状態遷移だけを検証できる.
 //
-// DataChannel(0L) はネイティブポインターを持たないプレースホルダーであり, state() / send() など
-// ネイティブ呼び出しを伴う経路は検証しない. ここで検証するのは登録と通知の bookkeeping だけであり,
-// 実際の送受信の挙動は E2E テストで担保する.
+// DataChannel(0L) はネイティブポインターを持たないプレースホルダーであり, disposed 時の
+// state() の例外を stateOrNull() 経由で再現できる. ここでは登録・通知の bookkeeping と
+// disposed 時のエラー値への変換を検証し, 実際の送受信の挙動は実 libwebrtc を使うテストで担保する.
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class SoraMediaChannelDataChannelStateTest {
@@ -222,6 +227,199 @@ class SoraMediaChannelDataChannelStateTest {
 
         assertNotNull(exception)
         assertEquals(SoraRpcErrorReason.DATA_CHANNEL_CLOSED, exception.reason)
+    }
+
+    // 切断処理と競合しても, closing 中に pending RPC を登録しないこと.
+    @Test
+    fun `closing 中の rpc は pending を登録せず DATA_CHANNEL_CLOSED を送出すること`() {
+        val channel = createChannel(RecordingListener())
+        writeField(channel, "closing", true)
+
+        val exception = runCatching { channel.registerPendingRpc(1L) }.exceptionOrNull()
+
+        assertTrue(exception is SoraRpcException, "closing 中は SoraRpcException になること")
+        assertEquals(SoraRpcErrorReason.DATA_CHANNEL_CLOSED, (exception as SoraRpcException).reason)
+        assertTrue((readField(channel, "rpcPendingResponses") as Map<*, *>).isEmpty(), "pending が登録されないこと")
+    }
+
+    // RPC が無効な状態で pending を登録しようとしても, NOT_AVAILABLE で失敗すること.
+    @Test
+    fun `RPC 無効時は pending を登録せず NOT_AVAILABLE を送出すること`() {
+        val channel = createChannel(RecordingListener())
+
+        val exception = runCatching { channel.registerPendingRpc(2L) }.exceptionOrNull()
+
+        assertTrue(exception is SoraRpcException, "RPC 無効時は SoraRpcException になること")
+        assertEquals(SoraRpcErrorReason.NOT_AVAILABLE, (exception as SoraRpcException).reason)
+        assertTrue((readField(channel, "rpcPendingResponses") as Map<*, *>).isEmpty(), "pending が登録されないこと")
+    }
+
+    // pending を登録した後の切断で、待機側が TIMEOUT ではなく切断理由で完了すること.
+    @Test
+    fun `pending RPC 登録後に切断すると DATA_CHANNEL_CLOSED で完了すること`() {
+        val channel = createChannel(RecordingListener())
+        writeField(channel, "rpcEnabled", true)
+        val deferred = channel.registerPendingRpc(3L)
+        assertEquals(
+            1,
+            (readField(channel, "rpcPendingResponses") as Map<*, *>).size,
+            "pending が登録されていること",
+        )
+
+        channel.disconnect()
+
+        val failure =
+            runBlocking {
+                runCatching { deferred.await() }.exceptionOrNull()
+            }
+        assertTrue(failure is SoraRpcException, "待機側が SoraRpcException で完了すること")
+        assertEquals(SoraRpcErrorReason.DATA_CHANNEL_CLOSED, (failure as SoraRpcException).reason)
+        assertTrue(
+            (readField(channel, "rpcPendingResponses") as Map<*, *>).isEmpty(),
+            "切断後に pending が残らないこと",
+        )
+    }
+
+    @Test
+    fun `RPC の送信失敗理由が dispose と送信失敗で正しく分かれること`() {
+        val channel = createChannel(RecordingListener())
+
+        assertEquals(
+            SoraRpcErrorReason.DATA_CHANNEL_CLOSED,
+            channel.rpcSendFailureReason(null, DataChannel.State.OPEN),
+        )
+        assertEquals(
+            SoraRpcErrorReason.DATA_CHANNEL_CLOSED,
+            channel.rpcSendFailureReason(false, DataChannel.State.CLOSED),
+        )
+        assertEquals(
+            SoraRpcErrorReason.SEND_FAILED,
+            channel.rpcSendFailureReason(false, DataChannel.State.OPEN),
+        )
+    }
+
+    @Test
+    fun `メッセージ送信結果が成功と失敗と dispose に分かれること`() {
+        val channel = createChannel(RecordingListener())
+
+        assertEquals(SoraMessagingError.OK, channel.dataChannelMessageError(true, DataChannel.State.OPEN))
+        assertEquals(SoraMessagingError.OK, channel.dataChannelMessageError(true, DataChannel.State.CLOSED))
+        assertEquals(SoraMessagingError.SEND_FAILED, channel.dataChannelMessageError(false, DataChannel.State.OPEN))
+        assertEquals(SoraMessagingError.INVALID_STATE, channel.dataChannelMessageError(false, DataChannel.State.CLOSED))
+        assertEquals(SoraMessagingError.INVALID_STATE, channel.dataChannelMessageError(null, DataChannel.State.OPEN))
+    }
+
+    // state 確認を通った後のメッセージ送信処理が, dispose 済み DataChannel を同じエラー値に変換すること.
+    @Test
+    fun `事前確認後のメッセージ送信で dispose 済み DataChannel に触れても INVALID_STATE を返すこと`() {
+        val channel = createChannel(RecordingListener())
+        val peer = createPeerChannel()
+
+        val result =
+            channel.sendDataChannelMessageBuffer(
+                "#a",
+                DataChannel(0L),
+                peer,
+                ByteBuffer.wrap(byteArrayOf(1)),
+            )
+
+        assertEquals(SoraMessagingError.INVALID_STATE, result)
+    }
+
+    // state 確認を通った後の RPC 送信処理が, dispose 済み DataChannel で pending を残さず失敗すること.
+    @Test
+    fun `事前確認後の RPC 送信で dispose 済み DataChannel に触れても pending を残さないこと`() {
+        val channel = createChannel(RecordingListener())
+        writeField(channel, "rpcEnabled", true)
+
+        val exception =
+            runCatching {
+                channel.sendRpcRequestBuffer(
+                    7L,
+                    DataChannel(0L),
+                    ByteBuffer.wrap(byteArrayOf(1)),
+                )
+            }.exceptionOrNull()
+
+        assertTrue(exception is SoraRpcException, "RPC は SoraRpcException で失敗すること")
+        assertEquals(SoraRpcErrorReason.DATA_CHANNEL_CLOSED, (exception as SoraRpcException).reason)
+        assertTrue(
+            (readField(channel, "rpcPendingResponses") as Map<*, *>).isEmpty(),
+            "pending が残らないこと",
+        )
+    }
+
+    // タイムアウトを取った側が pending を削除し、TIMEOUT の SoraRpcException を送出すること.
+    @Test
+    fun `RPC 応答がタイムアウトすると pending を削除して TIMEOUT を送出すること`() {
+        val channel = createChannel(RecordingListener())
+        writeField(channel, "rpcEnabled", true)
+        val deferred = channel.registerPendingRpc(8L)
+
+        val exception =
+            runCatching {
+                runBlocking {
+                    channel.awaitRpcResponse(8L, deferred, 10L)
+                }
+            }.exceptionOrNull()
+
+        assertTrue(exception is SoraRpcException, "TIMEOUT の SoraRpcException になること")
+        assertEquals(SoraRpcErrorReason.TIMEOUT, (exception as SoraRpcException).reason)
+        assertTrue(deferred.isCompleted, "タイムアウト時に Deferred も完了すること")
+        assertTrue(
+            (readField(channel, "rpcPendingResponses") as Map<*, *>).isEmpty(),
+            "タイムアウト後に pending が残らないこと",
+        )
+    }
+
+    // タイムアウト処理で別の所有者が pending を削除済みなら、TIMEOUT にせずその完了結果を受け取ること.
+    @Test
+    fun `タイムアウト処理で別の所有者が pending を削除済みなら完了した Deferred の結果を受け取ること`() {
+        val channel = createChannel(RecordingListener())
+        writeField(channel, "rpcEnabled", true)
+        val deferred = channel.registerPendingRpc(9L)
+
+        @Suppress("UNCHECKED_CAST")
+        val pending = readField(channel, "rpcPendingResponses") as MutableMap<Long, Any?>
+        pending.remove(9L)
+        deferred.completeExceptionally(
+            SoraRpcException(
+                SoraRpcErrorReason.DATA_CHANNEL_CLOSED,
+                SoraRpcErrorReason.DATA_CHANNEL_CLOSED.message,
+            ),
+        )
+
+        val exception =
+            runCatching {
+                runBlocking {
+                    channel.handleRpcTimeout(9L, deferred)
+                }
+            }.exceptionOrNull()
+
+        assertTrue(exception is SoraRpcException, "所有者が完了した SoraRpcException になること")
+        assertEquals(SoraRpcErrorReason.DATA_CHANNEL_CLOSED, (exception as SoraRpcException).reason)
+    }
+
+    // 呼び出し元のキャンセル時も pending と待機中の Deferred を解放すること.
+    @Test
+    fun `RPC 待機がキャンセルされると pending を削除して Deferred をキャンセルすること`() {
+        runBlocking {
+            val channel = createChannel(RecordingListener())
+            writeField(channel, "rpcEnabled", true)
+            val deferred = channel.registerPendingRpc(10L)
+
+            val job =
+                launch(start = CoroutineStart.UNDISPATCHED) {
+                    channel.awaitRpcResponse(10L, deferred, 60000L)
+                }
+            job.cancelAndJoin()
+
+            assertTrue(
+                (readField(channel, "rpcPendingResponses") as Map<*, *>).isEmpty(),
+                "キャンセル後に pending が残らないこと",
+            )
+            assertTrue(deferred.isCancelled, "待機中の Deferred がキャンセルされること")
+        }
     }
 
     // PeerChannelImpl を未接続のまま生成する.
