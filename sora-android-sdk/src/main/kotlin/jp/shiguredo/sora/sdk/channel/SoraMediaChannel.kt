@@ -197,6 +197,7 @@ class SoraMediaChannel
         // RPC 機能が Sora 側で有効化されているかを示すフラグ
         // true の場合でも、実際に RPC を呼び出せるかは DataChannel の状態に依存する
         // rpc() メソッド内で DataChannel の状態をチェックしている
+        @Volatile
         private var rpcEnabled: Boolean = false
 
         // JSON-RPC 2.0 のリクエストとレスポンスを紐付けるためのマップ
@@ -1822,15 +1823,21 @@ class SoraMediaChannel
             val newRpcEnabled = hasRpcLabel && rpcMethodsFromOffer.isNotEmpty()
             // 既に RPC が有効で、新しい設定で無効になる場合のみ pending リクエストを失敗させる
             if (rpcEnabled && !newRpcEnabled) {
+                // 先に rpcEnabled を false にしてから pending を失敗させる。
+                // 逆順にすると、失敗処理の後に pending が登録される競合が生じる。
+                rpcEnabled = false
                 failPendingRpc(SoraRpcErrorReason.NOT_AVAILABLE)
+            } else {
+                rpcEnabled = newRpcEnabled
             }
-            rpcEnabled = newRpcEnabled
         }
 
         private fun completeRpcPending(
             key: Long,
             message: SoraRpcMessage,
         ): RpcPendingRequest? {
+            // pending の削除で待機結果の所有者を決め、Deferred の完了はロック外で行う。
+            // ロック内で完了すると、利用者側のコルーチンがロックを保持したまま再開し得る。
             val pending =
                 synchronized(rpcPendingResponses) {
                     rpcPendingResponses.remove(key)
@@ -1849,10 +1856,139 @@ class SoraMediaChannel
                     rpcPendingResponses.clear()
                     values
                 }
+            // 削除で所有者を決めた後、Deferred の完了はロック外で行う。
             pending.forEach { pendingRequest ->
                 val exception = SoraRpcException(reason, reason.message)
                 pendingRequest.deferred.completeExceptionally(exception)
             }
+        }
+
+        // pending の登録は rpcPendingResponses のロックで行う。
+        // 切断処理は closing を立てた後に同じロックで待機中の RPC を失敗させるため、
+        // 登録済みの pending は必ず失敗し、失敗処理の後に新しい pending が残ることもない。
+        internal fun registerPendingRpc(id: Long): CompletableDeferred<SoraRpcMessage> {
+            val deferred = CompletableDeferred<SoraRpcMessage>()
+            synchronized(rpcPendingResponses) {
+                if (closing) {
+                    throw SoraRpcException(
+                        SoraRpcErrorReason.DATA_CHANNEL_CLOSED,
+                        SoraRpcErrorReason.DATA_CHANNEL_CLOSED.message,
+                    )
+                }
+                if (!rpcEnabled) {
+                    throw SoraRpcException(
+                        SoraRpcErrorReason.NOT_AVAILABLE,
+                        SoraRpcErrorReason.NOT_AVAILABLE.message,
+                    )
+                }
+                rpcPendingResponses[id] = RpcPendingRequest(deferred = deferred)
+            }
+            return deferred
+        }
+
+        // RPC の送信失敗を, dispose と送信失敗で分類する.
+        internal fun rpcSendFailureReason(
+            succeeded: Boolean?,
+            state: DataChannel.State?,
+        ): SoraRpcErrorReason =
+            if (succeeded == null || state != DataChannel.State.OPEN) {
+                SoraRpcErrorReason.DATA_CHANNEL_CLOSED
+            } else {
+                SoraRpcErrorReason.SEND_FAILED
+            }
+
+        // メッセージング送信の結果を既存のエラー値へ変換する.
+        internal fun dataChannelMessageError(
+            succeeded: Boolean?,
+            state: DataChannel.State?,
+        ): SoraMessagingError =
+            when {
+                succeeded == true -> SoraMessagingError.OK
+                succeeded == null || state != DataChannel.State.OPEN -> SoraMessagingError.INVALID_STATE
+                else -> SoraMessagingError.SEND_FAILED
+            }
+
+        // state 確認後の RPC 送信をテストから同じ経路で検証できるように internal にしている.
+        internal fun sendRpcRequestBuffer(
+            id: Long?,
+            dataChannel: DataChannel,
+            buffer: ByteBuffer,
+        ): CompletableDeferred<SoraRpcMessage>? {
+            val deferred = id?.let { registerPendingRpc(it) }
+            val succeeded = dataChannel.sendOrNull(DataChannel.Buffer(buffer, true))
+            if (succeeded != true) {
+                val reason = rpcSendFailureReason(succeeded, dataChannel.stateOrNull())
+                val exception = SoraRpcException(reason, reason.message)
+                id?.let {
+                    synchronized(rpcPendingResponses) {
+                        rpcPendingResponses.remove(it)
+                    }
+                    deferred?.completeExceptionally(exception)
+                }
+                throw exception
+            }
+            return deferred
+        }
+
+        // state 確認後のメッセージ送信をテストから同じ経路で検証できるように internal にしている.
+        internal fun sendDataChannelMessageBuffer(
+            label: String,
+            dataChannel: DataChannel,
+            currentPeer: PeerChannel,
+            data: ByteBuffer,
+        ): SoraMessagingError {
+            val buffer = currentPeer.zipBufferIfNeeded(label, data)
+            val succeeded = dataChannel.sendOrNull(DataChannel.Buffer(buffer, true))
+            val state = dataChannel.stateOrNull()
+            val result = dataChannelMessageError(succeeded, state)
+            if (succeeded == null) {
+                return result
+            }
+            SoraLogger.d(TAG, "state=$state  succeeded=$succeeded")
+            return result
+        }
+
+        // RPC 応答の待機とタイムアウトをテストから同じ経路で検証できるように internal にしている.
+        internal suspend fun awaitRpcResponse(
+            id: Long,
+            deferred: CompletableDeferred<SoraRpcMessage>,
+            timeoutMillis: Long,
+        ): SoraRpcMessage =
+            try {
+                withTimeout(timeoutMillis) { deferred.await() }
+            } catch (e: TimeoutCancellationException) {
+                handleRpcTimeout(id, deferred, e)
+            } catch (e: CancellationException) {
+                // 呼び出し元のキャンセル時は pending を解放してリークを防ぐ
+                synchronized(rpcPendingResponses) {
+                    rpcPendingResponses.remove(id)
+                }
+                // await 中の deferred をキャンセルして待機が残らないようにする
+                deferred.cancel(e)
+                throw e
+            }
+
+        // タイムアウト時の pending の所有者判定と結果の待機を行う.
+        internal suspend fun handleRpcTimeout(
+            id: Long,
+            deferred: CompletableDeferred<SoraRpcMessage>,
+            cause: Throwable? = null,
+        ): SoraRpcMessage {
+            // 応答の完了・切断による失敗・タイムアウトのどれを採用するかを
+            // pending の削除で決める。削除できた場合はこのスレッドがタイムアウトを
+            // 確定できる。他者が削除済みの場合は、その所有者がロック外で行う
+            // Deferred の完了を待って、応答または切断理由の結果を受け取る。
+            val removed =
+                synchronized(rpcPendingResponses) {
+                    rpcPendingResponses.remove(id)
+                }
+            if (removed != null) {
+                val exception =
+                    SoraRpcException(SoraRpcErrorReason.TIMEOUT, SoraRpcErrorReason.TIMEOUT.message, cause)
+                deferred.completeExceptionally(exception)
+                throw exception
+            }
+            return deferred.await()
         }
 
         private fun handleNotificationMessage(notification: NotificationMessage) {
@@ -1922,17 +2058,20 @@ class SoraMediaChannel
                 resetDataChannelNotificationStateLocked()
             }
 
-            listener?.onClose(this)
-            if (closeEvent != null) {
-                listener?.onClose(this, closeEvent)
-            } else {
-                listener?.onClose(this, SoraCloseEvent.createClientDisconnectEvent())
-            }
-            listener = null
+            try {
+                listener?.onClose(this)
+                if (closeEvent != null) {
+                    listener?.onClose(this, closeEvent)
+                } else {
+                    listener?.onClose(this, SoraCloseEvent.createClientDisconnectEvent())
+                }
+            } finally {
+                listener = null
 
-            // onClose によってアプリケーションで定義された切断処理を実行した後に contactSignalingEndpoint と connectedSignalingEndpoint を null にする
-            contactSignalingEndpoint = null
-            connectedSignalingEndpoint = null
+                // onClose によってアプリケーションで定義された切断処理を実行した後に contactSignalingEndpoint と connectedSignalingEndpoint を null にする
+                contactSignalingEndpoint = null
+                connectedSignalingEndpoint = null
+            }
         }
 
         private fun sendDisconnectOverWebSocket(disconnectReason: SoraDisconnectReason) {
@@ -2066,68 +2205,15 @@ class SoraMediaChannel
             val json = MessageConverter.gson.toJson(requestJson)
             val buffer = peerChannel.zipBufferIfNeeded("rpc", StandardCharsets.UTF_8.encode(json))
 
-            val deferred = id?.let { CompletableDeferred<SoraRpcMessage>() }
-            id?.let {
-                synchronized(rpcPendingResponses) {
-                    rpcPendingResponses[it] = RpcPendingRequest(deferred = deferred!!)
-                }
-            }
-
-            val succeeded = dataChannel.sendOrNull(DataChannel.Buffer(buffer, true))
-            if (succeeded != true) {
-                val reason =
-                    if (succeeded == null || dataChannel.stateOrNull() != DataChannel.State.OPEN) {
-                        SoraRpcErrorReason.DATA_CHANNEL_CLOSED
-                    } else {
-                        SoraRpcErrorReason.SEND_FAILED
-                    }
-                val exception = SoraRpcException(reason, reason.message)
-                id?.let {
-                    synchronized(rpcPendingResponses) {
-                        rpcPendingResponses.remove(it)
-                    }
-                    deferred?.completeExceptionally(exception)
-                }
-                throw exception
-            }
+            val deferred = sendRpcRequestBuffer(id, dataChannel, buffer)
 
             if (id == null) {
                 // この場合、リクエストは Notification なので null (返り値なし) を返す
                 return null
             }
 
-            return try {
-                val response =
-                    withTimeout(timeoutMillis) {
-                        deferred!!.await()
-                    }
-                processRpcResponse(response)
-            } catch (e: TimeoutCancellationException) {
-                // タイムアウト時は pending リクエストを削除する
-                // (正常にレスポンスが届いた場合は completeRpcPending で既に削除されている)
-                id?.let { key ->
-                    // deferred が既に完了している場合は、レスポンスが届いているため
-                    // タイムアウト例外を投げずに結果を返す
-                    if (deferred!!.isCompleted) {
-                        return processRpcResponse(deferred.await())
-                    }
-                    // 未完了の場合のみ pending リクエストを削除してタイムアウト例外を投げる
-                    synchronized(rpcPendingResponses) {
-                        rpcPendingResponses.remove(key)
-                    }
-                }
-                throw SoraRpcException(SoraRpcErrorReason.TIMEOUT, SoraRpcErrorReason.TIMEOUT.message, e)
-            } catch (e: CancellationException) {
-                // 呼び出し元のキャンセル時は pending を解放してリークを防ぐ
-                id?.let { key ->
-                    synchronized(rpcPendingResponses) {
-                        rpcPendingResponses.remove(key)
-                    }
-                }
-                // await 中の deferred をキャンセルして待機が残らないようにする
-                deferred?.cancel(e)
-                throw e
-            }
+            val response = awaitRpcResponse(id, deferred!!, timeoutMillis)
+            return processRpcResponse(response)
         }
 
         private fun processRpcResponse(response: SoraRpcMessage): SoraRpcResult =
@@ -2206,17 +2292,6 @@ class SoraMediaChannel
             }
 
             val currentPeer = peer ?: return SoraMessagingError.PEER_CHANNEL_UNAVAILABLE
-            val buffer = currentPeer.zipBufferIfNeeded(label, data)
-
-            val succeeded = dataChannel.sendOrNull(DataChannel.Buffer(buffer, true))
-            if (succeeded == null) {
-                return SoraMessagingError.INVALID_STATE
-            }
-            SoraLogger.d(TAG, "state=${dataChannel.stateOrNull()}  succeeded=$succeeded")
-            return if (succeeded) {
-                SoraMessagingError.OK
-            } else {
-                SoraMessagingError.SEND_FAILED
-            }
+            return sendDataChannelMessageBuffer(label, dataChannel, currentPeer, data)
         }
     }

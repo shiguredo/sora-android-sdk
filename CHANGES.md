@@ -51,6 +51,11 @@
 - [FIX] DataChannel の Observer が解放されず、接続の切断後に `SoraMediaChannel` がメモリリークする問題を修正する
   - `PeerChannelImpl` で受信した DataChannel を保持し、切断時に `unregisterObserver()` / `close()` / `dispose()` を呼ぶようにする
   - 切断と並行する DataChannel の送信で、dispose 済みの DataChannel に触れた場合も既存のエラー値またはスキップとして扱う
+  - `PeerChannelImpl.disconnect()` の受付を 1 回に限定し、executor の終了との競合で例外にならないようにする
+  - @t-miya
+- [FIX] RPC の待機中に切断や RPC 無効化が起きた場合に、タイムアウトではなく切断や RPC 無効化の理由に対応するエラーで終了するようにする
+  - `rpc()` は pending の登録時に `closing` と `rpcEnabled` を確認し、切断処理や `configureRpc()` の無効化は同じ pending マップのロックで待機中の RPC を失敗させる
+  - pending の削除で待機結果の所有者を決め、Deferred の完了はロック外で行う。切断の失敗処理が pending を削除済みでも、タイムアウト処理はその完了を待って切断理由の例外を返す
   - @t-miya
 
 ### misc
