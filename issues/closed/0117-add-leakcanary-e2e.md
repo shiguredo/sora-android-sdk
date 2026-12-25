@@ -1,7 +1,7 @@
 # E2E テストに LeakCanary を導入してメモリリークを検出する
 
 - Created: 2026-12-24
-- Completed: 2026-12-25
+- Completed:
 - Branch: feature/add-leakcanary-e2e
 - Polished: 2026-12-25
 
@@ -30,9 +30,11 @@ E2E テストの終了後に LeakCanary でリーク検査を行い、Sora Andro
   - 追跡している全チャンネルを `AppWatcher.objectWatcher.expectWeaklyReachable(channel, "SoraMediaChannel disconnected")` で監視対象にする。
   - リストと `channel` フィールドの強い参照を null にしてから `tearDown()` を抜ける。
 - `PeerChannel.closeInternal()` の完了は待たない。issue 0116 の実証は接続を伴わないチャンネルでの確認であり、`connect()` 後の非同期解放中のオブジェクトを検査した場合の挙動は未確認である。実装後にシークレットを設定した CI の E2E テストを実行し、リーク検査が偽陽性を出さないことを確認する。偽陽性が出た場合は本 issue 内で `SoraMediaChannel` / `PeerChannel` に解放完了を待つ仕組みを追加して解消する。
+- CI で DataChannel の Observer が解放されないリークが確認されたため、`PeerChannelImpl` で受信した DataChannel を保持し、`closeInternal()` で `unregisterObserver()` / `close()` / `dispose()` を実行してから `conn?.dispose()` する。
 - `CameraVideoFitConversionTest` は今回の検査対象にしない。Sora の接続ライフサイクルを扱わないためである。
 - `.github/workflows/e2e-test.yml` は変更しない。issue 0116 の実証で、`NoLeakAssertionFailedError` とリークトレースは既存の `TEST-pixelApi35-_sora-android-sdk-.xml` に含まれ、`Upload E2E diagnostics` が保存対象にしているレポートと `TEST-*.xml` から参照できた。
 - `CHANGES.md` の `## develop` の `### misc` に、E2E テストで LeakCanary によるメモリリーク検出を有効にする旨を追記する。
+- `CHANGES.md` の `## develop` に、DataChannel の Observer の解放漏れを修正する `[FIX]` エントリを追記する。
 
 ## 完了条件
 
@@ -48,7 +50,7 @@ E2E テストの終了後に LeakCanary でリーク検査を行い、Sora Andro
 - `sora-android-sdk/src/androidTest/kotlin/jp/shiguredo/sora/sdk/SoraE2ETestBase.kt`
 - `CHANGES.md`
 - `sora-android-sdk/src/main/kotlin/jp/shiguredo/sora/sdk/channel/SoraMediaChannel.kt` (偽陽性が出た場合に解放完了を待つ仕組みを追加する)
-- `sora-android-sdk/src/main/kotlin/jp/shiguredo/sora/sdk/channel/rtc/PeerChannel.kt` (同上)
+- `sora-android-sdk/src/main/kotlin/jp/shiguredo/sora/sdk/channel/rtc/PeerChannel.kt` (DataChannel の Observer と DataChannel を解放する処理を追加する)
 
 ## 関連 issue
 
@@ -71,3 +73,7 @@ E2E テストの終了後に LeakCanary でリーク検査を行い、Sora Andro
 - 同じ一時テストで、保持しない `SoraMediaChannel` は失敗せず、意図的に失敗させたテストは `AssertionError` のままで `NoLeakAssertionFailedError` にならなかった。一時テストは検証後に削除した。
 - 一時テストを削除した後の `:sora-android-sdk:pixelApi35AndroidE2ETest` は 25 テスト中 15 テストが成功し、10 テストがシークレット未設定でスキップされ、失敗 0 件だった。
 - 実 E2E テストでの偽陽性の有無と 45 分のタイムアウト内の実行時間は、シークレットが未設定で実行できなかった。CI で確認する。
+
+## reopened 理由
+
+CI の E2E Test (run 51709302938、job 159849376467) で、DataChannel を使用する 9 テストが `leakcanary.NoLeakAssertionFailedError` で失敗した。リークトレースは GC root が `Global variable in native code` で、`DataChannel.Observer` → `PeerChannelImpl` → `RTCComponentFactory` → `SoraMediaChannel` の経路だった。`PeerChannelImpl.connectionObserver.onDataChannel` が `DataChannel.registerObserver()` で登録した Observer を解除せず、DataChannel も `dispose()` していないため、切断後もネイティブの参照が残っている。完了条件「通常の E2E テストがリーク検出で失敗せず、CI の E2E テストが成功する」を満たしていないため reopened にし、本 issue 内で `PeerChannelImpl` の DataChannel 解放処理を修正する。
