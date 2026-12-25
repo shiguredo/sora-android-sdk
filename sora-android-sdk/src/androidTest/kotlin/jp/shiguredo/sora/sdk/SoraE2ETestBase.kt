@@ -9,9 +9,12 @@ import jp.shiguredo.sora.sdk.channel.SoraSignalingDirection
 import jp.shiguredo.sora.sdk.channel.SoraSignalingTransportType
 import jp.shiguredo.sora.sdk.channel.option.SoraMediaOption
 import jp.shiguredo.sora.sdk.error.SoraErrorReason
+import leakcanary.AppWatcher
+import leakcanary.DetectLeaksAfterTestSuccess
 import org.junit.After
 import org.junit.Assume.assumeTrue
 import org.junit.Before
+import org.junit.Rule
 import org.webrtc.MediaStreamTrack
 import java.nio.ByteBuffer
 
@@ -22,6 +25,14 @@ abstract class SoraE2ETestBase {
     companion object {
         const val BASE_CHANNEL_ID = "e2e-test"
     }
+
+    // E2E テストの終了後に、createChannel() で生成したチャンネルの解放を検査する。
+    @get:Rule
+    val leakCanaryRule = DetectLeaksAfterTestSuccess()
+
+    // tearDown() で切断してリーク検査の対象にするため、createChannel() で生成した
+    // チャンネルをテストインスタンスで保持する。
+    private val createdChannels = mutableListOf<SoraMediaChannel>()
 
     // サブクラス名をログタグとして使用する。
     // サブクラスで固定タグを使いたい場合はオーバーライドする
@@ -78,6 +89,19 @@ abstract class SoraE2ETestBase {
         // disconnect() が二重呼び出しされても安全（内部で AtomicBoolean によりガードされる）
         channel?.disconnect()
         channel = null
+
+        // createChannel() で生成したすべてのチャンネルを切断してから LeakCanary に監視させる。
+        // disconnect() は closing ガードで二重呼び出ししても何もしないため、各テストの
+        // finally で切断済みのチャンネルもそのまま渡す。
+        val channelsToWatch = createdChannels.toList()
+        createdChannels.clear()
+        channelsToWatch.forEach { it.disconnect() }
+        channelsToWatch.forEach {
+            AppWatcher.objectWatcher.expectWeaklyReachable(
+                it,
+                "SoraMediaChannel disconnected",
+            )
+        }
         Log.d(tag, "tearDown: 完了")
     }
 
@@ -194,5 +218,5 @@ abstract class SoraE2ETestBase {
                         onRemoveRemoteTrack?.invoke(mediaChannel, trackId, streamId)
                     }
                 },
-        )
+        ).also { createdChannels += it }
 }
