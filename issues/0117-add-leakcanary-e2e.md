@@ -58,6 +58,7 @@ E2E テストの終了後に LeakCanary でリーク検査を行い、Sora Andro
 - `sora-android-sdk/src/test/kotlin/jp/shiguredo/sora/sdk/channel/rtc/PeerChannelImplTest.kt`
 - `sora-android-sdk/src/androidTest/kotlin/jp/shiguredo/sora/sdk/LeakCheckOnAssumptionRule.kt`
 - `sora-android-sdk/src/androidTest/kotlin/jp/shiguredo/sora/sdk/LeakCheckOnAssumptionRuleTest.kt`
+- `sora-android-sdk/src/androidTest/kotlin/jp/shiguredo/sora/sdk/channel/rtc/PeerChannelDataChannelLifecycleTest.kt`
 
 ## 関連 issue
 
@@ -79,6 +80,8 @@ E2E テストの終了後に LeakCanary でリーク検査を行い、Sora Andro
 - `SoraE2ETestBase` の `leakCanaryRule` を `RuleChain.outerRule(DetectLeaksAfterTestSuccess()).around(LeakCheckOnAssumptionRule())` に変更した。
 - `LeakCheckOnAssumptionRule` を追加し、`AssumptionViolatedException` を捕捉した場合に `LeakAssertions.assertNoLeaks()` を実行してから元の例外を再スローするようにした。テストが通常の失敗で終わった場合は検査を実行しない。
 - `LeakCheckOnAssumptionRuleTest` を追加し、実 LeakCanary を使って、skip 時に監視対象のリークがあれば `NoLeakAssertionFailedError` になること、監視対象がなければ `AssumptionViolatedException` のままになること、通常の assertion failure では元の失敗が維持されることを検証した。
+- `PeerChannelImpl` の `onDataChannel` の実処理を `handleIncomingDataChannel()` に切り出し、`handleIncomingDataChannel()` と `closeInternal()` をテストから直接呼べるよう `internal` にした。公開 API と動作は変更していない。
+- `PeerChannelDataChannelLifecycleTest` を追加し、実 libwebrtc の `PeerConnection` で生成した `DataChannel` を使って、受信登録と切断時の回収、`closing` 中のデータチャネル到着時の即時解放、`closeInternal()` の二重呼び出し、登録と回収を同時に実行した場合の解放を検証した。`closing` 中の到着は、`closing` を立てた `closeInternal()` が `onDisconnect` で停止している間に新しい DataChannel を渡すことで再現している。登録と回収の競合は 20 回、2 スレッドを同時に開始して確認した。
 
 ### 検証
 
@@ -93,6 +96,8 @@ E2E テストの終了後に LeakCanary でリーク検査を行い、Sora Andro
 - 切断と並行する送信の修正後の実 E2E テストは CI で未実行である。
 - カスタム Rule の追加後、`:sora-android-sdk:compileDebugAndroidTestKotlin`、`:sora-android-sdk:testDebugUnitTest`、`:sora-android-sdk:ktlintCheck`、`:sora-android-sdk:build` が成功した。
 - カスタム Rule の追加後、GMD の `pixelApi35AndroidE2ETest` は 28 テスト中、新規の `LeakCheckOnAssumptionRuleTest` 3 テストを含めて失敗 0 件だった。10 テストはシークレット未設定でスキップされた。新規 3 テストは skip されずに成功した。
+- A-2 のテスト追加後、`:sora-android-sdk:compileDebugAndroidTestKotlin`、`:sora-android-sdk:ktlintCheck`、`:sora-android-sdk:build` が成功した。
+- A-2 のテスト追加後、GMD の `pixelApi35AndroidE2ETest` は 32 テスト中 10 テストがシークレット未設定でスキップされ、失敗 0 件だった。新規の `PeerChannelDataChannelLifecycleTest` 4 テストはすべて skip されずに成功した。
 
 ## LeakCanary の選定
 
