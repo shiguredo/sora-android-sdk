@@ -9,13 +9,20 @@
 
 切断と並行する DataChannel 送信で dispose 済みのチャネルに触れても、未処理の例外を出さずに既存のエラー値またはスキップへ変換する防衛処理を、テストで固定する。
 
-## 現状
+## 現状（着手時）
 
 - `PeerChannelImplTest` の送信テストは `DataChannel(0L)` を `sendReAnswer()` / `sendDisconnect()` / `sendStats()` に渡すが、各メソッドは `labelOrNull()` が null を返した時点で終了する。`sendOrNull()` には到達しない。
 - `SoraMediaChannelDataChannelStateTest` の `sendDataChannelMessage()` と `rpc()` のテストも、`stateOrNull()` が OPEN でないため送信前に終了する。事前の状態確認後に切断された場合の `sendOrNull()` の戻り値 `null` や、その後のエラー分類は検証されていない。
 - `DataChannelSafety.kt` の `sendOrNull()` が `IllegalStateException` を捕捉して null を返す経路と、`SoraMediaChannel.rpc()` の `DATA_CHANNEL_CLOSED` / `SEND_FAILED` の分岐、`sendDataChannelMessage()` の `INVALID_STATE` の分岐は一度も実行されていない。`sendOrNull()` の catch を削除しても現在のテストは通る。
 - `PeerChannelImpl.sendStats()` の失敗ログは `sendOrNull()` が null を返した場合だけ出力され、送信結果が false の場合は失敗として記録されない。
 - `DataChannelSafety.kt` のコメントは非同期コールバックも保護するように読めるが、このファイルのヘルパーは送信経路でしか使われていない。`SoraMediaChannelDataChannelStateTest` のクラスコメントも「state() は検証しない」と書いているが、dispose 済みの `state()` が投げる例外は `stateOrNull()` 経由で検証している。
+
+## 0117 の磨き上げでの対応状況
+
+- `sendStats()` の失敗ログ条件を `sendOrNull() != true` に変更し、`false` の場合も失敗として記録するようにした。
+- state 確認後の送信処理を `sendDataChannelMessageBuffer()` と `sendRpcRequestBuffer()` として切り出し、`DataChannel(0L)` を使ったテストで `sendOrNull()` の例外捕捉とエラー分類を確認した。
+- `sendDataChannelMessage()` は、送信結果が `false` で状態が OPEN でない場合も `INVALID_STATE` として扱うようにした。
+- 残り: OPEN の実 DataChannel を使い、事前確認の通過後に dispose される競合を公開 API 経由で再現するテスト。`sendReAnswer()` / `sendStats()` / `sendDisconnect()` の `sendOrNull()` 呼び出し経路と失敗ログのテスト。完了までは open のままにする。
 
 ## 設計方針
 
