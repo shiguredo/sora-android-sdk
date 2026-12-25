@@ -83,3 +83,30 @@ E2E テストの終了後に LeakCanary でリーク検査を行い、Sora Andro
 ## reopened 理由
 
 CI の E2E Test (run 51709302938、job 159849376467) で、DataChannel を使用する 9 テストが `leakcanary.NoLeakAssertionFailedError` で失敗した。リークトレースは GC root が `Global variable in native code` で、`DataChannel.Observer` → `PeerChannelImpl` → `RTCComponentFactory` → `SoraMediaChannel` の経路だった。`PeerChannelImpl.connectionObserver.onDataChannel` が `DataChannel.registerObserver()` で登録した Observer を解除せず、DataChannel も `dispose()` していないため、切断後もネイティブの参照が残っている。完了条件「通常の E2E テストがリーク検出で失敗せず、CI の E2E テストが成功する」を満たしていないため reopened にし、本 issue 内で `PeerChannelImpl` の DataChannel 解放処理を修正した。修正後の CI (run 51714156928) で E2E Test が成功したため closed にした。
+
+## LeakCanary の選定
+
+2026-12-25 時点で、CI のリーク検査には Android CLI の `android profiler leakcanary` ではなく、OSS の `com.squareup.leakcanary:leakcanary-android` と `com.squareup.leakcanary:leakcanary-android-instrumentation` 2.14 を `androidTestImplementation` に限定して使う構成を採用する。ライセンス、実行の手間、挙動を比較した結果、今回の目的である CI のテスト単位のリグレッション検出にはこの構成が適していると判断した。
+
+### ライセンス
+
+- 現在の 2 artifact は Apache-2.0 である。`androidTestImplementation` に限定しているため、SDK の release AAR と、SDK の debug variant を利用するアプリへ依存を伝播させない。
+- `shark-cli` 2.14 は runtime 依存に `org.neo4j:neo4j:4.4.6` (GPL-3.0) を持つが、本構成では `shark-cli` を使わない。アプリに追加する Studio LeakCanary ライブラリの POM にも `shark-cli` への依存はない。
+- Android CLI で使う [Studio LeakCanary ライブラリ 1.1.0](https://dl.google.com/dl/android/maven2/com/android/tools/studio/leakcanary/leakcanary/1.1.0/leakcanary-1.1.0.pom) は Apache-2.0 で、Neo4j には依存しない。ただし runtime 依存に `leakcanary-android` 2.14 と `protobuf-javalite` 3.25.9 を持ち、アプリ本体に追加して使う。ライセンス面で OSS 版が一方的に優位というわけではないが、テスト専用で完結する現在の構成の方が依存と配布物の管理範囲が小さい。
+
+### 実行の手間
+
+- 現在は既存の GMD の E2E テストタスク内で、JUnit のルールとしてテストごとに自動検査する。`DetectLeaksAfterTestSuccess` がテスト終了後に検査し、リークがあれば `NoLeakAssertionFailedError` がそのテストの失敗として `TEST-*.xml` に残る。CI に追加するデーモンやセッション管理はない。
+- Android CLI を使う場合は、Studio LeakCanary ライブラリを追加したアプリが必要で、API 29 以降のデバイスで監視セッションを開始し、バックグラウンドのデーモンを維持し、アプリを操作して `dump` / `stop` し、レポートフォルダを回収して CI の合否へ変換する組み込みが別途必要になる。既存の JUnit の失敗としてはそのまま扱えない。
+- 現在の OSS 構成は、CI の E2E Test (run 51714156928) で DataChannel.Observer のリークを実際に検出し、修正後に 25 テストが失敗 0 で成功した実績がある。Android CLI は本リポジトリで実行しておらず、比較はドキュメント、POM、AAR の manifest とクラスの確認に基づく。
+
+### 挙動
+
+- Android CLI 版も OSS の `leakcanary-android` 2.14 を内部で使い、オブジェクト監視とヒープダンプのコアは共通である。
+- ただし Studio LeakCanary は、OSS の `AppWatcherInstaller` より後に初期化される `HelperInitializer` の `ContentProvider` を持ち、リフレクションでイベントリスナー、`OnObjectRetainedListener`、`dumpHeap` の設定を変更する。さらに署名権限付きの BroadcastReceiver と、プロファイラへイベントを送る protobuf の仕組みを持つ。検出のタイミングや結果の通知先は OSS 単体と同じではない。
+- Android CLI は、アプリが破棄したオブジェクトを保持しているときにデーモンがヒープダンプを取得し、[ドキュメント](https://developer.android.com/tools/agents/android-cli/commands/profiler_leakcanary?hl=ja)上はホスト側で Shark 解析をしてレポートフォルダを更新する。実行中のアプリを監視する用途であり、テストごとの合否を返す仕組みではない。
+- 今回必要なのは、各 E2E テストの終了後に検査してそのテストを失敗させることである。テストプロセス内で完結する現在の OSS の instrumentation ライブラリの方が、この目的に直接対応する。
+
+### 結論
+
+CI のテスト単位のリーク検出には、引き続き OSS の `leakcanary-android-instrumentation` と `DetectLeaksAfterTestSuccess` を使う。アプリ実行中の対話的な調査や、テストとは別の監視を主目的にする場合に、Android CLI の `profiler leakcanary` を別途検討する。
