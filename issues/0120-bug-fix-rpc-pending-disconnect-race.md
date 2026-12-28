@@ -3,7 +3,7 @@
 - Created: 2026-12-25
 - Completed: {YYYY-MM-DD}
 - Branch: feature/fix-rpc-pending-disconnect-race
-- Polished: {YYYY-MM-DD}
+- Polished: 2026-12-28
 
 ## 目的
 
@@ -23,19 +23,19 @@ RPC の送信準備と切断が同時に進んだ場合に、応答待ちのエ�
 - pending の削除で待機結果の所有者を決め、Deferred の完了はロック外で行う。タイムアウト処理が pending を削除できなかった場合は、削除済みの待機側が完了する結果を待つ。これにより、切断の失敗処理とタイムアウトの競合で `TIMEOUT` になるのを防いだ。
 - pending 登録後に `disconnect()` すると `DATA_CHANNEL_CLOSED` で完了すること、`closing` や RPC 無効時に登録しないことをテストした。
 - 応答待機とタイムアウト処理を `awaitRpcResponse()` / `handleRpcTimeout()` に切り出し、タイムアウトを取った側が pending を削除して `Deferred` も `TIMEOUT` の例外で完了すること、別の所有者が pending を削除済みならその完了結果を受け取ること、呼び出し元のキャンセルで pending と Deferred を解放することをテストした。
-- 残り: 実 `rpc()` を並行実行し、登録先行・切断先行の両順序を latch で固定したテスト。`configureRpc()` の無効化で待機中の RPC が `NOT_AVAILABLE` になる経路のテスト。完了までは open のままにする。
+- 残り: 実 `rpc()` を並行実行し、`rpc()` が初期の `rpcEnabled` / DataChannel 状態確認を通過した後に、登録先行・切断先行の両順序を latch で固定したテスト。`configureRpc()` の無効化で待機中の RPC が `NOT_AVAILABLE` になる経路のテスト。完了までは open のままにする。
 
 ## 設計方針
 
-- `rpc()` の pending 登録と、`internalDisconnect()` の `closing` 遷移および `failPendingRpc()` を同じ排他制御で扱うか、pending 登録の直後に `closing` を再確認する。
-- 登録後に切断済みと判明した場合は、登録した pending を削除し、対応する `CompletableDeferred` を `DATA_CHANNEL_CLOSED` で完了させ、同じ例外を呼び出し元へ返す。
-- 切断処理が先に pending をクリアした後に RPC が登録する順序と、RPC が登録した後に切断処理がクリアする順序の両方を latch で固定するテストを追加する。呼び出しがタイムアウトせず、登録済みの pending が残らないことを確認する。
+- `registerPendingRpc()` は `rpcPendingResponses` のロック内で `closing` と `rpcEnabled` を確認し、`internalDisconnect()` は `closing = true` を立てた後に同じロックの `failPendingRpc()` で pending を失敗させる。これにより pending 登録と `failPendingRpc()` による pending の失敗を直列化し、登録済みの pending が切断後も残らないようにする。
+- `closing` が true の状態で `registerPendingRpc()` が呼ばれた場合は pending を登録せず `DATA_CHANNEL_CLOSED` を投げる。登録後に切断された場合は `failPendingRpc()` が pending を削除し、対応する `CompletableDeferred` を `DATA_CHANNEL_CLOSED` で完了させる。送信に成功した場合、呼び出し元は `awaitRpcResponse()` で同じ例外を受け取る。
+- RPC が初期チェックを通過した後、pending を登録する前に切断が完了する順序と、pending を登録した後に切断が完了する順序の両方を latch で固定するテストを追加する。前者は pending が登録されず `DATA_CHANNEL_CLOSED` が返ること、後者は呼び出しがタイムアウトせず `DATA_CHANNEL_CLOSED`（送信結果が false かつ状態が OPEN の場合は `SEND_FAILED`）が返り pending が残らないことを確認する。
 - `sendOrNull()` が null を返す場合は、既存どおり `DATA_CHANNEL_CLOSED` として扱い、送信結果が false の場合は事後の状態に応じて `SEND_FAILED` と `DATA_CHANNEL_CLOSED` を分ける。
 
 ## 完了条件
 
 - `rpc()` の pending 登録と切断処理が任意の順序で競合しても、タイムアウトや pending の残留が発生しない。
-- 切断済みの場合は `DATA_CHANNEL_CLOSED` の `SoraRpcException` が返り、待機中の呼び出しも同じ理由で完了する。
+- pending の登録または応答待ちの RPC が切断と競合してもタイムアウトや pending の残留は発生せず、呼び出し元へは `DATA_CHANNEL_CLOSED` の `SoraRpcException` が返る（送信結果が false かつ状態が OPEN の場合は `SEND_FAILED`）。待機中の呼び出しも切断理由の `DATA_CHANNEL_CLOSED` で完了し、切断完了後に新規に呼び出した RPC は既存どおり `NOT_AVAILABLE` になる。
 - 両方の競合順序を再現する回帰テストが追加され、成功する。
 - 通常の RPC と通知 RPC の既存の動作が変わらない。
 
