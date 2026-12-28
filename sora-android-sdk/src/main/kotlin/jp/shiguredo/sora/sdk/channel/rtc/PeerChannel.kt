@@ -39,6 +39,8 @@ import java.security.cert.X509Certificate
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.DeflaterInputStream
 
 interface PeerChannel {
@@ -438,6 +440,7 @@ class PeerChannelImpl(
 
     private val executor = Executors.newSingleThreadExecutor()
     private val executorDispatcher = executor.asCoroutineDispatcher()
+    private val disconnectRequested = AtomicBoolean(false)
 
     private val sdpConstraints = componentFactory.createSDPConstraints()
     private val localAudioManager = componentFactory.createAudioManager()
@@ -453,6 +456,15 @@ class PeerChannelImpl(
 
     // トラック ID → ストリーム ID のマッピング
     private val trackToStreamId = ConcurrentHashMap<String, String>()
+
+    // onDataChannel() で受け取った DataChannel を保持する。
+    // DataChannel は PeerConnection.dispose() では解放されず、registerObserver() した
+    // Observer も解放されないため、closeInternal() で明示的に解放する。
+    private val receivedDataChannels = mutableListOf<DataChannel>()
+
+    // onDataChannel() と closeInternal() の間で closing の確認、受信登録、
+    // 回収対象の取り出しを直列化する。実際の解放は closeInternal() のロック外で行う。
+    private val dataChannelLock = Any()
 
     // offer.data_channels の {label:..., compress:...} から compress が true の label リストを作る
     private var compressLabels: List<String> = emptyList()
@@ -600,65 +612,7 @@ class PeerChannelImpl(
             }
 
             override fun onDataChannel(dataChannel: DataChannel) {
-                SoraLogger.d(
-                    TAG,
-                    "[rtc] @onDataChannel label=${dataChannel.label()}, id=${dataChannel.id()}" +
-                        " state=${dataChannel.state()}, bufferedAmount=${dataChannel.bufferedAmount()}",
-                )
-
-                dataChannel.registerObserver(
-                    object : DataChannel.Observer {
-                        val label = dataChannel.label()
-
-                        override fun onBufferedAmountChange(previouAmount: Long) {
-                            SoraLogger.d(
-                                TAG,
-                                "[rtc] @dataChannel.onBufferedAmountChange" +
-                                    " label=$label, id=${dataChannel.id()}" +
-                                    " state=${dataChannel.state()}, bufferedAmount=${dataChannel.bufferedAmount()}," +
-                                    " previousAmount=$previouAmount)",
-                            )
-                        }
-
-                        override fun onStateChange() {
-                            SoraLogger.d(
-                                TAG,
-                                "[rtc] @dataChannel.onStateChange" +
-                                    " label=$label, id=${dataChannel.id()}, state=${dataChannel.state()}",
-                            )
-                            when (dataChannel.state()) {
-                                // DataChannel がクライアント側で OPEN になったタイミングで通知する。
-                                // これにより onDataChannelOpen は「DataChannel オブジェクトが作成された時」ではなく
-                                // 「クライアント側で DataChannel が実際に利用可能になった時」の通知となる。
-                                DataChannel.State.OPEN -> {
-                                    listener?.onDataChannelOpen(dataChannel.label(), dataChannel)
-                                }
-                                DataChannel.State.CLOSED -> {
-                                    listener?.onDataChannelClosed(dataChannel.label(), dataChannel)
-                                }
-                                else -> Unit
-                            }
-                        }
-
-                        override fun onMessage(buffer: DataChannel.Buffer) {
-                            SoraLogger.d(
-                                TAG,
-                                "[rtc] @dataChannel.onMessage" +
-                                    " label=$label, state=${dataChannel.state()}, binary=${buffer.binary}",
-                            )
-                            listener?.onDataChannelMessage(dataChannel.label(), dataChannel, buffer)
-                        }
-                    },
-                )
-
-                // NOTE: DataChannel の OPEN は onStateChange で検知する。
-                //       libwebrtc の DataChannel.RegisterObserver は登録時に現在の state を
-                //       onStateChange で即時通知するため、登録時点で既に OPEN の場合も
-                //       onDataChannelOpen が通知される。
-                //       ただし、実装依存の挙動であるため、登録時点の state も確認する。
-                if (dataChannel.state() == DataChannel.State.OPEN) {
-                    listener?.onDataChannelOpen(dataChannel.label(), dataChannel)
-                }
+                handleIncomingDataChannel(dataChannel)
             }
 
             override fun onIceConnectionChange(state: PeerConnection.IceConnectionState?) {
@@ -747,6 +701,97 @@ class PeerChannelImpl(
                 SoraLogger.d(TAG, "[rtc] @onRenegotiationNeeded")
             }
         }
+
+    // PeerConnection.Observer.onDataChannel から受け取った DataChannel を登録する。
+    // production では signaling thread 上で呼ばれる。登録と回収の各分岐を
+    // テストから直接検証できるように internal にしている。
+    internal fun handleIncomingDataChannel(dataChannel: DataChannel) {
+        val dataChannelLabel = dataChannel.label()
+        val dataChannelId = dataChannel.id()
+        SoraLogger.d(
+            TAG,
+            "[rtc] @onDataChannel label=$dataChannelLabel, id=$dataChannelId" +
+                " state=${dataChannel.stateOrNull()}, bufferedAmount=${dataChannel.bufferedAmountOrNull()}",
+        )
+
+        val observer =
+            object : DataChannel.Observer {
+                override fun onBufferedAmountChange(previousAmount: Long) {
+                    val state = dataChannel.stateOrNull() ?: return
+                    SoraLogger.d(
+                        TAG,
+                        "[rtc] @dataChannel.onBufferedAmountChange" +
+                            " label=$dataChannelLabel, id=$dataChannelId, state=$state" +
+                            " bufferedAmount=${dataChannel.bufferedAmountOrNull()}," +
+                            " previousAmount=$previousAmount)",
+                    )
+                }
+
+                override fun onStateChange() {
+                    val state = dataChannel.stateOrNull()
+                    SoraLogger.d(
+                        TAG,
+                        "[rtc] @dataChannel.onStateChange" +
+                            " label=$dataChannelLabel, id=$dataChannelId, state=$state",
+                    )
+                    when (state) {
+                        // DataChannel がクライアント側で OPEN になったタイミングで通知する。
+                        // これにより onDataChannelOpen は「DataChannel オブジェクトが作成された時」ではなく
+                        // 「クライアント側で DataChannel が実際に利用可能になった時」の通知となる。
+                        DataChannel.State.OPEN -> {
+                            listener?.onDataChannelOpen(dataChannelLabel, dataChannel)
+                        }
+                        DataChannel.State.CLOSED -> {
+                            listener?.onDataChannelClosed(dataChannelLabel, dataChannel)
+                        }
+                        else -> Unit
+                    }
+                }
+
+                override fun onMessage(buffer: DataChannel.Buffer) {
+                    val state = dataChannel.stateOrNull()
+                    SoraLogger.d(
+                        TAG,
+                        "[rtc] @dataChannel.onMessage" +
+                            " label=$dataChannelLabel, state=$state, binary=${buffer.binary}",
+                    )
+                    if (state == null) {
+                        return
+                    }
+                    listener?.onDataChannelMessage(dataChannelLabel, dataChannel, buffer)
+                }
+            }
+
+        // onDataChannel() と closeInternal() が並行して呼ばれる場合に備えて、
+        // Observer の登録と receivedDataChannels への追加を同じロックで直列化する。
+        // closeInternal() が先に closing を立てていた場合は null を返し、
+        // この関数内で DataChannel を解放する。
+        val isOpen =
+            synchronized(dataChannelLock) {
+                if (closing) {
+                    null
+                } else {
+                    dataChannel.registerObserver(observer)
+                    receivedDataChannels += dataChannel
+                    dataChannel.state() == DataChannel.State.OPEN
+                }
+            }
+
+        if (isOpen == null) {
+            // closing 後に受け取った DataChannel も PeerConnection.dispose() だけでは
+            // 解放されないため、ここで明示的に解放する。
+            dataChannel.dispose()
+            return
+        }
+
+        // NOTE: libwebrtc の DataChannel.RegisterObserver は登録時に現在の state を
+        //       onStateChange で通知しない。登録時点で既に OPEN の場合は、上の isOpen の
+        //       確認結果から onDataChannelOpen を通知する。登録後の OPEN への遷移は
+        //       onStateChange で通知される。
+        if (isOpen) {
+            listener?.onDataChannelOpen(dataChannelLabel, dataChannel)
+        }
+    }
 
     private fun setup(): Single<Boolean> =
         Single
@@ -1058,11 +1103,18 @@ class PeerChannelImpl(
     }
 
     override fun disconnect(disconnectReason: SoraDisconnectReason?) {
-        if (closing) {
+        // disconnect() の受付と executor への投入を 1 回に限定する。
+        // closeInternal() 側の closing ガードだけでは、受付確認後に別の呼び出しが
+        // executor を終了させて RejectedExecutionException になる競合を防げない。
+        if (!disconnectRequested.compareAndSet(false, true)) {
             return
         }
-        executor.execute {
-            closeInternal(disconnectReason)
+        try {
+            executor.execute {
+                closeInternal(disconnectReason)
+            }
+        } catch (e: RejectedExecutionException) {
+            SoraLogger.d(TAG, "disconnect ignored because executor is already shut down")
         }
     }
 
@@ -1070,16 +1122,21 @@ class PeerChannelImpl(
         dataChannel: DataChannel,
         description: String,
     ) {
+        val label = dataChannel.labelOrNull()
+        if (label == null) {
+            SoraLogger.w(TAG, "peer: sendReAnswer skipped because DataChannel is disposed")
+            return
+        }
         val reAnswerMessage = MessageConverter.buildReAnswerMessage(description)
-        val sent = dataChannel.send(stringToDataChannelBuffer(dataChannel.label(), reAnswerMessage))
-        if (sent) {
+        val sent = dataChannel.sendOrNull(stringToDataChannelBuffer(label, reAnswerMessage))
+        if (sent == true) {
             listener?.onDataChannelSignalingMessageSent(
-                dataChannel.label(),
+                label,
                 reAnswerMessage,
                 "re-answer",
             )
         } else {
-            SoraLogger.w(TAG, "peer: sendReAnswer failed, label=${dataChannel.label()}, message_size=${reAnswerMessage.length}")
+            SoraLogger.w(TAG, "peer: sendReAnswer failed, label=$label, message_size=${reAnswerMessage.length}")
         }
     }
 
@@ -1087,27 +1144,39 @@ class PeerChannelImpl(
         dataChannel: DataChannel,
         report: RTCStatsReport,
     ) {
+        val label = dataChannel.labelOrNull()
+        if (label == null) {
+            SoraLogger.w(TAG, "peer: sendStats skipped because DataChannel is disposed")
+            return
+        }
         val statsMessage = MessageConverter.buildStatsMessage(report)
-        SoraLogger.d(TAG, "peer: sendStats, label=${dataChannel.label()}, message_size=${statsMessage.length}")
-        dataChannel.send(stringToDataChannelBuffer(dataChannel.label(), statsMessage))
+        SoraLogger.d(TAG, "peer: sendStats, label=$label, message_size=${statsMessage.length}")
+        if (dataChannel.sendOrNull(stringToDataChannelBuffer(label, statsMessage)) != true) {
+            SoraLogger.w(TAG, "peer: sendStats failed, label=$label, message_size=${statsMessage.length}")
+        }
     }
 
     override fun sendDisconnect(
         dataChannel: DataChannel,
         disconnectReason: SoraDisconnectReason,
     ) {
-        SoraLogger.d(TAG, "peer: sendDisconnectMessage, label=${dataChannel.label()}")
+        val label = dataChannel.labelOrNull()
+        if (label == null) {
+            SoraLogger.w(TAG, "peer: sendDisconnect skipped because DataChannel is disposed")
+            return
+        }
+        SoraLogger.d(TAG, "peer: sendDisconnectMessage, label=$label")
         val disconnectMessage = MessageConverter.buildDisconnectMessage(disconnectReason)
         SoraLogger.d(TAG, "peer: disconnectMessage=$disconnectMessage")
-        val sent = dataChannel.send(stringToDataChannelBuffer(dataChannel.label(), disconnectMessage))
-        if (sent) {
+        val sent = dataChannel.sendOrNull(stringToDataChannelBuffer(label, disconnectMessage))
+        if (sent == true) {
             listener?.onDataChannelSignalingMessageSent(
-                dataChannel.label(),
+                label,
                 disconnectMessage,
                 "disconnect",
             )
         } else {
-            SoraLogger.w(TAG, "peer: sendDisconnect failed, label=${dataChannel.label()}, message_size=${disconnectMessage.length}")
+            SoraLogger.w(TAG, "peer: sendDisconnect failed, label=$label, message_size=${disconnectMessage.length}")
         }
     }
 
@@ -1269,17 +1338,53 @@ class PeerChannelImpl(
                 },
             ).subscribeOn(Schedulers.from(executor))
 
-    private fun closeInternal(disconnectReason: SoraDisconnectReason?) {
-        if (closing) {
-            return
-        }
+    // 二重呼び出しと回収の競合をテストから直接検証できるように internal にしている。
+    // production では disconnect() から単一 executor 上で呼ばれる。
+    internal fun closeInternal(disconnectReason: SoraDisconnectReason?) {
+        // handleIncomingDataChannel() と closing の確認および DataChannel の回収を直列化する。
+        val channelsToDispose =
+            synchronized(dataChannelLock) {
+                if (closing) {
+                    return
+                }
+                closing = true
+                receivedDataChannels.toList().also { receivedDataChannels.clear() }
+            }
         SoraLogger.d(TAG, "disconnect")
-        closing = true
         // 切断時にマッピングをクリアする
         trackToStreamId.clear()
-        listener?.onDisconnect(disconnectReason)
-        listener = null
+        // listener の例外で後続の DataChannel とネイティブリソースの解放が止まらないよう、
+        // 通知と解放を分離する。
+        try {
+            listener?.onDisconnect(disconnectReason)
+        } finally {
+            listener = null
+            disposeResources(channelsToDispose)
+        }
+    }
+
+    private fun disposeResources(channelsToDispose: List<DataChannel>) {
         SoraLogger.d(TAG, "dispose peer connection")
+        // DataChannel は PeerConnection.dispose() では解放されない。登録した Observer も
+        // 残るため、PeerConnection を破棄する前に unregisterObserver() で解除してから
+        // DataChannel を dispose する。
+        channelsToDispose.forEach { dataChannel ->
+            try {
+                dataChannel.unregisterObserver()
+            } catch (e: RuntimeException) {
+                SoraLogger.w(TAG, "unregisterObserver failed because DataChannel is already disposed: ${e.message}")
+            }
+            try {
+                dataChannel.close()
+            } catch (e: RuntimeException) {
+                SoraLogger.w(TAG, "close failed because DataChannel is already disposed: ${e.message}")
+            }
+            try {
+                dataChannel.dispose()
+            } catch (e: RuntimeException) {
+                SoraLogger.w(TAG, "dispose failed because DataChannel is already disposed: ${e.message}")
+            }
+        }
         conn?.dispose()
         conn = null
         localAudioManager.dispose()

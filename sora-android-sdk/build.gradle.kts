@@ -197,6 +197,11 @@ dependencies {
     androidTestImplementation(libs.androidx.test.core)
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.androidx.test.ext.junit)
+
+    // E2E テスト終了後に LeakCanary でメモリリークを検査する。
+    // SDK の debug variant を利用するアプリへ依存を伝播させないため androidTest に限定する。
+    androidTestImplementation(libs.leakcanary.android)
+    androidTestImplementation(libs.leakcanary.android.instrumentation)
 }
 
 configurations.all {
