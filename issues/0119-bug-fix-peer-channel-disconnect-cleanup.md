@@ -3,7 +3,7 @@
 - Created: 2026-12-25
 - Completed: {YYYY-MM-DD}
 - Branch: feature/fix-peer-channel-disconnect-cleanup
-- Polished: {YYYY-MM-DD}
+- Polished: 2026-12-28
 
 ## 目的
 
@@ -19,7 +19,7 @@
 
 ## 0117 の磨き上げでの対応状況
 
-- `closeInternal()` の `onDisconnect()` を `try` / `finally` で囲み、例外時も `disposeResources()` で DataChannel、`conn`、ローカルマネージャ、factory、executor を解放するようにした。
+- `closeInternal()` の `onDisconnect()` を `try` / `finally` で囲み、例外時も `disposeResources()` で DataChannel、`conn`、ローカルマネージャ、`factory`、`executor`、`executorDispatcher` を解放するようにした。
 - DataChannel ごとの `unregisterObserver()` / `close()` / `dispose()` は個別に例外を捕捉して後続へ進むようにした。
 - `onDisconnect` が例外を投げるテストで DataChannel の解放、例外の伝播、`onDisconnect` 回数、executor の終了を確認した。
 - 残り: 実 `PeerConnection` を接続した状態で `onDisconnect` に例外を投げさせ、`conn` / factory / ローカルマネージャの解放まで確認するテスト。完了までは open のままにする。
@@ -27,15 +27,15 @@
 ## 設計方針
 
 - `closing` の設定と回収対象の取り出しは先に完了させ、その後の `onDisconnect()` と全リソースの解放を `try` / `finally` で保護する。通知の順序は保ち、通知の例外があっても DataChannel と各ネイティブリソースを必ず解放する。
-- 通知の例外を再スローするか、ログに記録して呼び出し元へ返すかは、既存の例外伝播と Executor の挙動を確認して決める。少なくとも解放完了前に例外で関数を抜けない構造にする。
-- listener が例外を投げる DataChannel の回帰テストを追加し、DataChannel が dispose 済みになること、`conn` / `factory` / Executor の解放まで進むことを確認する。
+- 通知の例外は握りつぶさず、既存どおり呼び出し元へ再スローして解放完了後に伝播させる。少なくとも解放完了前に例外で関数を抜けない構造にする。
+- 実 `PeerConnection` を接続した状態で listener が例外を投げる回帰テストを追加し、DataChannel が dispose 済みになること、`conn` / `factory` / ローカルマネージャ / `executor` の解放まで確認する。
 - `closeInternal()` をテストから直接呼べる状態にする場合はテスト専用であることと単一 Executor 上の処理であることを明記する。ロック範囲、回収、`handleIncomingDataChannel()` の解放位置に関するコメントを実装に合わせる。
 
 ## 完了条件
 
 - `listener.onDisconnect()` が例外を投げても、回収済みの DataChannel、`conn`、ローカルマネージャ、`factory`、`executor`、`executorDispatcher` が解放される。
 - 通常の切断経路では、既存の通知順序と例外伝播が維持される。
-- 例外を投げる listener を使った回帰テストが追加され、成功する。
+- 実 `PeerConnection` を接続した状態で `onDisconnect` に例外を投げさせ、DataChannel、`conn`、ローカルマネージャ、`factory`、`executor` の解放まで確認するテストが追加され、成功する。
 - 関連するテスト用境界とロック範囲のコメントが実装と一致している。
 
 ## 関連 issue
