@@ -69,6 +69,10 @@
   - テスト途中で `assumeTrue` により skip された場合も、`tearDown()` で監視対象にしたチャンネルを検査する
   - `androidTestImplementation` に `leakcanary-android` と `leakcanary-android-instrumentation` を追加する
   - @t-miya
+- [ADD] DataChannel の送信競合経路を検証するテストを追加する
+  - 実 libwebrtc の DataChannel を dispose した後や送信に失敗したときのメッセージ送信・RPC のエラー分類と、`sendReAnswer()` / `sendStats()` / `sendDisconnect()` の失敗ログを検証する
+  - ラベル取得後の送信処理をテストから呼び出せる internal 境界として切り出し、切断と送信の競合を実 DataChannel で再現する
+  - @t-miya
 - [UPDATE] E2E 失敗時にクラッシュ調査用の logcat とテストレポートを保存する
   - `Run E2E tests with logcat` を、デバイスの出現待ちと再起動を含む logcat 取得ループに変更する
   - 失敗時はクラッシュ関連行と末尾をジョブログへ出力し、`e2e-logs/logcat.txt` と Gradle Managed Device のレポート・テスト結果を artifact `e2e-diagnostics-<run_attempt>` として保存する

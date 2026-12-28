@@ -1127,6 +1127,16 @@ class PeerChannelImpl(
             SoraLogger.w(TAG, "peer: sendReAnswer skipped because DataChannel is disposed")
             return
         }
+        sendReAnswerWithLabel(dataChannel, label, description)
+    }
+
+    // labelOrNull() の確認後に DataChannel が dispose される競合をテストから再現できるよう、
+    // ラベル取得後の送信処理を internal にしている.
+    internal fun sendReAnswerWithLabel(
+        dataChannel: DataChannel,
+        label: String,
+        description: String,
+    ) {
         val reAnswerMessage = MessageConverter.buildReAnswerMessage(description)
         val sent = dataChannel.sendOrNull(stringToDataChannelBuffer(label, reAnswerMessage))
         if (sent == true) {
@@ -1149,6 +1159,16 @@ class PeerChannelImpl(
             SoraLogger.w(TAG, "peer: sendStats skipped because DataChannel is disposed")
             return
         }
+        sendStatsWithLabel(dataChannel, label, report)
+    }
+
+    // labelOrNull() の確認後に DataChannel が dispose される競合をテストから再現できるよう、
+    // ラベル取得後の送信処理を internal にしている.
+    internal fun sendStatsWithLabel(
+        dataChannel: DataChannel,
+        label: String,
+        report: RTCStatsReport,
+    ) {
         val statsMessage = MessageConverter.buildStatsMessage(report)
         SoraLogger.d(TAG, "peer: sendStats, label=$label, message_size=${statsMessage.length}")
         if (dataChannel.sendOrNull(stringToDataChannelBuffer(label, statsMessage)) != true) {
@@ -1165,6 +1185,16 @@ class PeerChannelImpl(
             SoraLogger.w(TAG, "peer: sendDisconnect skipped because DataChannel is disposed")
             return
         }
+        sendDisconnectWithLabel(dataChannel, label, disconnectReason)
+    }
+
+    // labelOrNull() の確認後に DataChannel が dispose される競合をテストから再現できるよう、
+    // ラベル取得後の送信処理を internal にしている.
+    internal fun sendDisconnectWithLabel(
+        dataChannel: DataChannel,
+        label: String,
+        disconnectReason: SoraDisconnectReason,
+    ) {
         SoraLogger.d(TAG, "peer: sendDisconnectMessage, label=$label")
         val disconnectMessage = MessageConverter.buildDisconnectMessage(disconnectReason)
         SoraLogger.d(TAG, "peer: disconnectMessage=$disconnectMessage")

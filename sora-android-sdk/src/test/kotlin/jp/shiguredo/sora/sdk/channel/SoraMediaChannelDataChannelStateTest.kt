@@ -296,6 +296,14 @@ class SoraMediaChannelDataChannelStateTest {
             SoraRpcErrorReason.SEND_FAILED,
             channel.rpcSendFailureReason(false, DataChannel.State.OPEN),
         )
+        assertEquals(
+            SoraRpcErrorReason.DATA_CHANNEL_CLOSED,
+            channel.rpcSendFailureReason(false, DataChannel.State.CONNECTING),
+        )
+        assertEquals(
+            SoraRpcErrorReason.DATA_CHANNEL_CLOSED,
+            channel.rpcSendFailureReason(false, DataChannel.State.CLOSING),
+        )
     }
 
     @Test
@@ -306,6 +314,8 @@ class SoraMediaChannelDataChannelStateTest {
         assertEquals(SoraMessagingError.OK, channel.dataChannelMessageError(true, DataChannel.State.CLOSED))
         assertEquals(SoraMessagingError.SEND_FAILED, channel.dataChannelMessageError(false, DataChannel.State.OPEN))
         assertEquals(SoraMessagingError.INVALID_STATE, channel.dataChannelMessageError(false, DataChannel.State.CLOSED))
+        assertEquals(SoraMessagingError.INVALID_STATE, channel.dataChannelMessageError(false, DataChannel.State.CONNECTING))
+        assertEquals(SoraMessagingError.INVALID_STATE, channel.dataChannelMessageError(false, DataChannel.State.CLOSING))
         assertEquals(SoraMessagingError.INVALID_STATE, channel.dataChannelMessageError(null, DataChannel.State.OPEN))
     }
 
