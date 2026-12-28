@@ -1,7 +1,7 @@
 # E2E テストに LeakCanary を導入してメモリリークを検出する
 
 - Created: 2026-12-24
-- Completed: {YYYY-MM-DD}
+- Completed: 2026-12-28
 - Branch: feature/add-leakcanary-e2e
 - Polished: 2026-12-25
 
@@ -108,7 +108,8 @@ E2E テストの終了後に LeakCanary でリーク検査を行い、Sora Andro
 - DataChannel のライフサイクルテスト追加後、`:sora-android-sdk:compileDebugAndroidTestKotlin`、`:sora-android-sdk:ktlintCheck`、`:sora-android-sdk:build` が成功した。
 - DataChannel のライフサイクルテスト追加後、GMD の `pixelApi35AndroidE2ETest` は 32 テスト中 10 テストがシークレット未設定でスキップされ、失敗 0 件だった。新規の `PeerChannelDataChannelLifecycleTest` 4 テストはすべて skip されずに成功した。
 - 現在の HEAD `d5d3fd10` の push に対する CI の E2E Test (run 51757737054、job 160005400783) が成功した。32 テストが完了し、BUILD SUCCESSFUL in 2m 55s だった。Build (run 51757737143) も成功した。
-- コードとテストの磨き上げ後、`:sora-android-sdk:compileDebugAndroidTestKotlin`、`:sora-android-sdk:testDebugUnitTest`、`:sora-android-sdk:ktlintCheck`、`build -x ktlintFormat` が成功した。GMD の `pixelApi35AndroidE2ETest` は 34 テスト中 10 テストがシークレット未設定でスキップされ、失敗 0 件だった。`PeerChannelDataChannelLifecycleTest` 5 テストと `PeerChannelDataChannelLoopbackTest` 1 テストは skip されずに成功した。単体テストは `SoraMediaChannelDataChannelStateTest` 16 テストと `PeerChannelImplTest` 4 テストが成功した。この磨き上げ後の変更はまだコミットしていないため、CI は未実行である。
+- コードとテストの磨き上げ後、`:sora-android-sdk:compileDebugAndroidTestKotlin`、`:sora-android-sdk:testDebugUnitTest`、`:sora-android-sdk:ktlintCheck`、`build -x ktlintFormat` が成功した。GMD の `pixelApi35AndroidE2ETest` は 34 テスト中 10 テストがシークレット未設定でスキップされ、失敗 0 件だった。`PeerChannelDataChannelLifecycleTest` 5 テストと `PeerChannelDataChannelLoopbackTest` 1 テストは skip されずに成功した。単体テストは `SoraMediaChannelDataChannelStateTest` 16 テストと `PeerChannelImplTest` 4 テストが成功した。
+- `b693d4c5` を PR #324 で `develop` にマージした。マージコミット `238b2806` の E2E Test (run 52215199967、job 161468091774) は 34 テストが完了し、BUILD SUCCESSFUL in 3m 3s だった。Build (run 52215199989) も成功した。
 
 ## LeakCanary の選定
 
